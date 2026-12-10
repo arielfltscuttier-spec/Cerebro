@@ -15,6 +15,12 @@ export interface Account {
   ownerId: string;
 }
 
+export interface WarrantyInfo {
+  expiryDate: string;
+  provider: string;
+  notes?: string;
+}
+
 export interface Transaction {
   id: string;
   amount: number;
@@ -26,11 +32,8 @@ export interface Transaction {
   ownerId: string;
   tags?: string[];
   receiptUrl?: string;
-  warranty?: {
-    expiryDate: string;
-    provider: string;
-    notes?: string;
-  };
+  warranty?: WarrantyInfo;
+  confirmedAt?: string;
 }
 
 export interface PendingTransaction {
@@ -42,7 +45,9 @@ export interface PendingTransaction {
   date: string;
   ownerId: string;
   status: 'pending' | 'confirmed' | 'rejected';
-  source?: 'webhook' | 'email';
+  source?: 'webhook' | 'email' | 'Manual';
+  detectedAccountId?: string;
+  detectedCardId?: string;
 }
 
 export interface Card {
@@ -74,3 +79,42 @@ export interface Benefit {
   ownerId: string;
   isActive: boolean;
 }
+
+export interface ActiveWarranty extends WarrantyInfo {
+  item: string;
+  transactionId: string;
+  datePurchased: string;
+}
+
+export type ActiveTab =
+  | 'dashboard'
+  | 'radar'
+  | 'strategy'
+  | 'control'
+  | 'history'
+  | 'envelopes'
+  | 'settings';
+
+export type ModalState =
+  | { type: 'account'; item: Account | null }
+  | { type: 'card'; item: Card | null }
+  | { type: 'envelope'; item: Envelope | null }
+  | { type: 'transaction'; item: Transaction | null }
+  | { type: 'benefit'; item: Benefit | null }
+  | null;
+
+export interface ToastMessage {
+  id: string;
+  message: string;
+  variant: 'success' | 'error' | 'info';
+}
+
+export interface ConfirmDialogState {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  variant?: 'danger' | 'primary';
+  onConfirm: () => Promise<void> | void;
+}
+
+export type DeletableCollection = 'accounts' | 'cards' | 'envelopes' | 'transactions' | 'benefits';

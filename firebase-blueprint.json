@@ -32,14 +32,18 @@
       "type": "object",
       "properties": {
         "amount": { "type": "number" },
-        "description": { "type": "string" },
-        "category": { "type": "string" },
-        "accountId": { "type": "string" },
-        "date": { "type": "string", "format": "date-time" },
+        "description": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 100 },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "format": "date-time", "maxLength": 32 },
         "type": { "type": "string", "enum": ["income", "expense"] },
-        "ownerId": { "type": "string" }
+        "ownerId": { "type": "string" },
+        "tags": { "type": "array" },
+        "receiptUrl": { "type": "string", "maxLength": 500 },
+        "warranty": { "type": "object" },
+        "confirmedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
-      "required": ["amount", "accountId", "date", "type", "ownerId"]
+      "required": ["amount", "description", "category", "accountId", "date", "type", "ownerId"]
     },
     "PendingTransaction": {
       "title": "Pending Transaction",
@@ -47,14 +51,17 @@
       "type": "object",
       "properties": {
         "amount": { "type": "number" },
-        "rawText": { "type": "string" },
-        "detectedCategory": { "type": "string" },
-        "detectedAccount": { "type": "string" },
-        "date": { "type": "string", "format": "date-time" },
+        "rawText": { "type": "string", "maxLength": 1000 },
+        "detectedCategory": { "type": "string", "maxLength": 100 },
+        "detectedAccount": { "type": "string", "maxLength": 100 },
+        "date": { "type": "string", "format": "date-time", "maxLength": 64 },
         "ownerId": { "type": "string" },
-        "status": { "type": "string", "enum": ["pending", "confirmed", "rejected"] }
+        "status": { "type": "string", "enum": ["pending", "confirmed", "rejected"] },
+        "source": { "type": "string", "enum": ["webhook", "email", "Manual"] },
+        "detectedAccountId": { "type": "string", "maxLength": 128 },
+        "detectedCardId": { "type": "string", "maxLength": 128 }
       },
-      "required": ["amount", "ownerId", "status"]
+      "required": ["amount", "rawText", "detectedCategory", "detectedAccount", "date", "ownerId", "status"]
     },
     "Card": {
       "title": "Credit Card",

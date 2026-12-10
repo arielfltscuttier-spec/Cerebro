@@ -25,31 +25,45 @@ service cloud.firestore {
           && data.ownerId == request.auth.uid;
     }
 
+    function isValidWarranty(w) {
+      return w is map
+          && w.keys().hasAll(['expiryDate', 'provider'])
+          && w.keys().hasOnly(['expiryDate', 'provider', 'notes'])
+          && w.expiryDate is string && w.expiryDate.size() <= 32
+          && w.provider is string && w.provider.size() <= 100
+          && (!('notes' in w) || (w.notes is string && w.notes.size() <= 500));
+    }
+
     function isValidTransaction(data) {
-      return data.keys().hasAll(['amount', 'description', 'category', 'date', 'type', 'accountId', 'ownerId', 'tags'])
-          && data.keys().size() == 8
+      return data.keys().hasAll(['amount', 'description', 'category', 'date', 'type', 'accountId', 'ownerId'])
+          && data.keys().hasOnly(['amount', 'description', 'category', 'date', 'type', 'accountId', 'ownerId', 'tags', 'receiptUrl', 'warranty', 'confirmedAt'])
           && data.amount is number
           && data.description is string && data.description.size() <= 200
-          && data.category is string
+          && data.category is string && data.category.size() <= 100
           && data.date is string && data.date.size() <= 32
           && data.type in ['income', 'expense']
-          && data.accountId is string
+          && data.accountId is string && data.accountId.size() <= 128
           && data.ownerId == request.auth.uid
-          && data.tags is list && data.tags.size() <= 10
-          && exists(/databases/$(database)/documents/accounts/$(data.accountId));
+          && (!('tags' in data) || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || data.tags[0] is string)))
+          && (!('receiptUrl' in data) || (data.receiptUrl is string && data.receiptUrl.size() <= 500))
+          && (!('warranty' in data) || isValidWarranty(data.warranty))
+          && (!('confirmedAt' in data) || (data.confirmedAt is string && data.confirmedAt.size() <= 64))
+          && (exists(/databases/$(database)/documents/accounts/$(data.accountId)) || exists(/databases/$(database)/documents/cards/$(data.accountId)));
     }
 
     function isValidPendingTransaction(data) {
       return data.keys().hasAll(['amount', 'rawText', 'detectedCategory', 'detectedAccount', 'date', 'ownerId', 'status'])
-          && data.keys().size() >= 7 && data.keys().size() <= 8
+          && data.keys().hasOnly(['amount', 'rawText', 'detectedCategory', 'detectedAccount', 'date', 'ownerId', 'status', 'source', 'detectedAccountId', 'detectedCardId'])
           && data.amount is number
           && data.rawText is string && data.rawText.size() <= 1000
-          && data.detectedCategory is string
-          && data.detectedAccount is string
-          && data.date is string
+          && data.detectedCategory is string && data.detectedCategory.size() <= 100
+          && data.detectedAccount is string && data.detectedAccount.size() <= 100
+          && data.date is string && data.date.size() <= 64
           && data.ownerId == request.auth.uid
           && data.status in ['pending', 'confirmed', 'rejected']
-          && (!('source' in data) || data.source in ['webhook', 'email', 'Manual']);
+          && (!('source' in data) || data.source in ['webhook', 'email', 'Manual'])
+          && (!('detectedAccountId' in data) || (data.detectedAccountId is string && data.detectedAccountId.size() <= 128))
+          && (!('detectedCardId' in data) || (data.detectedCardId is string && data.detectedCardId.size() <= 128));
     }
 
     function isValidCard(data) {
@@ -118,10 +132,9 @@ service cloud.firestore {
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(txId) && isValidTransaction(incoming());
       allow update: if isVerified() && isValidId(txId) && isOwner(existing().ownerId)
-                    && (
-                      incoming().ownerId == existing().ownerId
-                      && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'category', 'tags'])
-                    );
+                    && isValidTransaction(incoming())
+                    && incoming().ownerId == existing().ownerId
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'description', 'category', 'type', 'accountId', 'tags', 'receiptUrl', 'warranty']);
       allow delete: if isValidId(txId) && isOwner(existing().ownerId);
     }
 
@@ -130,10 +143,9 @@ service cloud.firestore {
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(ptxId) && isValidPendingTransaction(incoming());
       allow update: if isVerified() && isValidId(ptxId) && isOwner(existing().ownerId)
-                    && (
-                      incoming().ownerId == existing().ownerId
-                      && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
-                    );
+                    && isValidPendingTransaction(incoming())
+                    && incoming().ownerId == existing().ownerId
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
       allow delete: if isValidId(ptxId) && isOwner(existing().ownerId);
     }
 
