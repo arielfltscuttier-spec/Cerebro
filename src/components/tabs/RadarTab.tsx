@@ -5,6 +5,7 @@ import {
   PieChart as PieChartIcon,
   Plus,
   Radar,
+  Store,
   Wallet,
   X,
   Zap,
@@ -12,6 +13,7 @@ import {
 import { format, parseISO } from 'date-fns';
 import type { Account, Benefit, Card, PendingTransaction } from '../../types';
 import type { ConfirmPendingOptions } from '../../lib/services';
+import { CATEGORIES } from '../../lib/categories';
 import { cn, formatGs, parseStrictAmount } from '../../lib/format';
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
@@ -36,6 +38,7 @@ interface PendingDraft {
   type: 'income' | 'expense';
   amount: string;
   category: string;
+  merchant: string;
 }
 
 function resolveInitialTarget(
@@ -74,8 +77,14 @@ const PendingTransactionCard: React.FC<PendingCardProps> = ({
     type: pending.amount >= 0 ? 'income' : 'expense',
     amount: String(Math.abs(pending.amount)),
     category: pending.detectedCategory || 'Varios',
+    merchant: pending.merchant || '',
   }));
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const legacyCategory =
+    draft.category && !(CATEGORIES as readonly string[]).includes(draft.category)
+      ? draft.category
+      : null;
 
   // Sync detected target if accounts/cards finish loading after initial render and user hasn't picked one yet
   useEffect(() => {
@@ -135,6 +144,7 @@ const PendingTransactionCard: React.FC<PendingCardProps> = ({
         targetId,
         amount: draft.type === 'income' ? amountVal : -amountVal,
         category: categoryVal,
+        merchant: draft.merchant.trim().slice(0, 100) || undefined,
       });
     } finally {
       setIsSubmitting(false);
@@ -180,6 +190,12 @@ const PendingTransactionCard: React.FC<PendingCardProps> = ({
                 <PieChartIcon size={12} />
                 <span>Categoría: {draft.category || pending.detectedCategory}</span>
               </div>
+              {(draft.merchant || pending.merchant) && (
+                <div className="flex items-center gap-1 text-indigo-400 text-[10px] font-bold uppercase tracking-tighter">
+                  <Store size={12} />
+                  <span>Comercio: {draft.merchant || pending.merchant}</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -205,7 +221,7 @@ const PendingTransactionCard: React.FC<PendingCardProps> = ({
         </div>
 
         {/* Editable fields before confirming */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-white/5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-4 border-t border-white/5">
           <div>
             <label className="block text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">
               {hasAutoDetectedTarget ? 'Cuenta / Tarjeta (IA)' : 'Elegir Cuenta o Tarjeta'}
@@ -281,11 +297,34 @@ const PendingTransactionCard: React.FC<PendingCardProps> = ({
             <label className="block text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">
               Categoría
             </label>
-            <input
-              type="text"
+            <select
               value={draft.category}
               onChange={(e) => setDraft((prev) => ({ ...prev, category: e.target.value }))}
-              placeholder="Ej: Supermercado"
+              className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
+            >
+              {legacyCategory && (
+                <option value={legacyCategory} className="bg-slate-900 text-white">
+                  {legacyCategory}
+                </option>
+              )}
+              {CATEGORIES.map((cat) => (
+                <option key={cat} value={cat} className="bg-slate-900 text-white">
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Comercio (opcional)
+            </label>
+            <input
+              type="text"
+              value={draft.merchant}
+              maxLength={100}
+              onChange={(e) => setDraft((prev) => ({ ...prev, merchant: e.target.value }))}
+              placeholder="Ej: Superseis, Stock..."
               className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
             />
           </div>

@@ -115,7 +115,12 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                     <p className="text-sm font-bold text-white group-hover:text-indigo-400 transition-colors uppercase tracking-tight">
                       {tx.description}
                     </p>
-                    <div className="flex items-center gap-2 mt-1">
+                    <div className="flex flex-wrap items-center gap-2 mt-1">
+                      {tx.merchant && (
+                        <span className="text-[9px] font-black text-slate-300 bg-white/10 px-1.5 py-0.5 rounded uppercase tracking-tighter border border-white/10">
+                          {tx.merchant}
+                        </span>
+                      )}
                       {tx.tags && tx.tags.length > 0 && (
                         <div className="flex flex-wrap gap-1">
                           {tx.tags.map((tag) => (

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { format } from 'date-fns';
 import type { Card } from '../../types';
 import type { CardPayload } from '../../lib/services';
-import { parseStrictAmount } from '../../lib/format';
+import { nextDueDate, parseStrictAmount } from '../../lib/format';
 import { Button } from '../ui/Button';
 import { Modal } from './Modal';
 
@@ -9,8 +10,19 @@ interface CardModalProps {
   isOpen: boolean;
   editingItem: Card | null;
   onClose: () => void;
-  onSave: (payload: CardPayload, existingId?: string) => Promise<string | null>;
+  onSave: (payload: CardPayload, existingItem?: Card | null) => Promise<string | null>;
   onDelete: (card: Card) => void;
+}
+
+function parseOptionalDay(raw: FormDataEntryValue | null): { value?: number; error?: string } {
+  if (raw === null) return {};
+  const str = String(raw).trim();
+  if (str === '') return {};
+  const num = Number(str);
+  if (!Number.isInteger(num) || num < 1 || num > 31) {
+    return { error: 'Debe ser un número entero entre 1 y 31.' };
+  }
+  return { value: num };
 }
 
 export const CardModal: React.FC<CardModalProps> = ({
@@ -37,12 +49,26 @@ export const CardModal: React.FC<CardModalProps> = ({
 
     const formData = new FormData(e.currentTarget);
     const name = String(formData.get('name') || '').trim();
-    const dueDate = String(formData.get('dueDate') || '').trim();
+    const rawDueDate = String(formData.get('dueDate') || '').trim();
+    const closingParsed = parseOptionalDay(formData.get('closingDay'));
+    const dueDayParsed = parseOptionalDay(formData.get('dueDay'));
     const limitVal = parseStrictAmount(formData.get('limit'));
     const currentBalance = parseStrictAmount(formData.get('currentBalance'), { allowZero: true });
 
-    if (!name || !dueDate) {
-      setFormError('Completa el nombre y la fecha de vencimiento de la tarjeta.');
+    if (!name) {
+      setFormError('Completa el nombre de la tarjeta.');
+      return;
+    }
+    if (closingParsed.error) {
+      setFormError(`Día de cierre inválido: ${closingParsed.error}`);
+      return;
+    }
+    if (dueDayParsed.error) {
+      setFormError(`Día de vencimiento inválido: ${dueDayParsed.error}`);
+      return;
+    }
+    if (!rawDueDate && dueDayParsed.value === undefined) {
+      setFormError('Ingresa un día de vencimiento (1-31) o una fecha de vencimiento.');
       return;
     }
     if (limitVal === null) {
@@ -54,11 +80,25 @@ export const CardModal: React.FC<CardModalProps> = ({
       return;
     }
 
+    const computedDue =
+      rawDueDate ||
+      (() => {
+        const next = nextDueDate({ dueDay: dueDayParsed.value, dueDate: '' });
+        return next ? format(next, 'yyyy-MM-dd') : '';
+      })();
+
     setIsSaving(true);
     try {
       const err = await onSave(
-        { name, dueDate, limit: limitVal, currentBalance },
-        editingItem?.id
+        {
+          name,
+          dueDate: computedDue,
+          closingDay: closingParsed.value,
+          dueDay: dueDayParsed.value,
+          limit: limitVal,
+          currentBalance,
+        },
+        editingItem
       );
       if (err) {
         setFormError(err);
@@ -93,15 +133,44 @@ export const CardModal: React.FC<CardModalProps> = ({
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
           />
         </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Día de Cierre (1-31)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={31}
+              name="closingDay"
+              defaultValue={editingItem?.closingDay ?? ''}
+              placeholder="Ej: 25"
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Día de Vencimiento (1-31)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={31}
+              name="dueDay"
+              defaultValue={editingItem?.dueDay ?? ''}
+              placeholder="Ej: 10"
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
+            />
+          </div>
+        </div>
         <div>
           <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
-            Fecha de Vencimiento de Resumen
+            Fecha de Vencimiento de Resumen (opcional si indicas día)
           </label>
           <input
             type="date"
             name="dueDate"
             defaultValue={editingItem?.dueDate ?? ''}
-            required
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
           />
         </div>

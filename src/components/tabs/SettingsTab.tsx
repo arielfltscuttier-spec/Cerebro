@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { LogOut, Mail, Plus, Radar } from 'lucide-react';
+import { Bell, LogOut, Mail, Plus, Radar } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { UserProfile } from '../../types';
 import { CardWrapper } from '../ui/CardWrapper';
@@ -10,6 +10,9 @@ interface SettingsTabProps {
   user: User;
   userProfile: UserProfile | null;
   isRegeneratingToken: boolean;
+  browserNotificationsEnabled: boolean;
+  browserNotificationPermission: NotificationPermission | 'unsupported';
+  onToggleBrowserNotifications: () => Promise<void>;
   onRegenerateToken: () => void;
   onLogout: () => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
@@ -19,6 +22,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   user,
   userProfile,
   isRegeneratingToken,
+  browserNotificationsEnabled,
+  browserNotificationPermission,
+  onToggleBrowserNotifications,
   onRegenerateToken,
   onLogout,
   onNotify,
@@ -181,6 +187,45 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   <code className="text-rose-400">{`{"subject": "[asunto]", "body": "[cuerpo]", "token": "${userProfile?.radarToken}"}`}</code>
                 </p>
               </div>
+            </div>
+          </div>
+
+          {/* Browser Notifications Section */}
+          <div className="p-6 bg-white/5 rounded-3xl border border-white/5 group">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="bg-indigo-600 p-2.5 rounded-2xl shadow-lg">
+                  <Bell size={20} className="text-white" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-white text-lg">Notificaciones del Navegador</h4>
+                  <p className="text-xs text-slate-400 font-medium">
+                    Recibe un aviso diario al abrir la app por cada vencimiento de hoy o mañana.
+                  </p>
+                  {browserNotificationPermission === 'denied' && (
+                    <p className="text-[11px] text-rose-400 font-semibold mt-1">
+                      El permiso está bloqueado en tu navegador. Habilítalo desde la configuración
+                      del sitio.
+                    </p>
+                  )}
+                  {browserNotificationPermission === 'unsupported' && (
+                    <p className="text-[11px] text-slate-500 font-semibold mt-1">
+                      Este navegador no soporta notificaciones del sistema.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <Button
+                variant={browserNotificationsEnabled ? 'success' : 'secondary'}
+                disabled={browserNotificationPermission === 'unsupported'}
+                onClick={onToggleBrowserNotifications}
+                icon={Bell}
+                className="font-bold uppercase tracking-widest text-[10px] shrink-0"
+              >
+                {browserNotificationsEnabled
+                  ? 'Notificaciones activas'
+                  : 'Activar notificaciones del navegador'}
+              </Button>
             </div>
           </div>
 

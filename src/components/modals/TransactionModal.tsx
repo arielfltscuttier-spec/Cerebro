@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Camera, Check } from 'lucide-react';
 import type { Account, Card, Transaction, WarrantyInfo } from '../../types';
 import type { TransactionPayload } from '../../lib/services';
+import { CATEGORIES } from '../../lib/categories';
 import { parseStrictAmount } from '../../lib/format';
 import { Button } from '../ui/Button';
 import { Modal } from './Modal';
@@ -13,7 +14,10 @@ interface TransactionModalProps {
   cards: Card[];
   onClose: () => void;
   onSave: (
-    payload: Omit<TransactionPayload, 'receiptUrl'> & { receiptFile?: File; existingReceiptUrl?: string },
+    payload: Omit<TransactionPayload, 'receiptUrl'> & {
+      receiptFile?: File;
+      existingReceiptUrl?: string;
+    },
     editingItem: Transaction | null
   ) => Promise<string | null>;
   onDelete: (tx: Transaction) => void;
@@ -42,6 +46,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     }
   }, [isOpen, editingItem]);
 
+  const legacyCategory =
+    editingItem?.category && !(CATEGORIES as readonly string[]).includes(editingItem.category)
+      ? editingItem.category
+      : null;
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isSaving) return;
@@ -53,6 +62,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     const amount = parseStrictAmount(formData.get('amount'));
     const description = String(formData.get('description') || '').trim();
     const category = String(formData.get('category') || '').trim();
+    const merchant = String(formData.get('merchant') || '').trim().slice(0, 100) || undefined;
     const accountId = String(formData.get('accountId') || '').trim();
 
     if (!description || !category) {
@@ -106,6 +116,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           amount: numericAmount,
           description,
           category,
+          merchant,
           type,
           accountId,
           tags,
@@ -143,7 +154,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           <input
             name="description"
             defaultValue={editingItem?.description ?? ''}
-            placeholder="Ej: Supermercado, Alquiler..."
+            placeholder="Ej: Compra semanal, Alquiler..."
             required
             className="w-full bg-slate-50 text-slate-900 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
@@ -207,14 +218,32 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             <label className="block text-xs font-bold text-slate-400 uppercase mb-1">
               Categoría
             </label>
-            <input
+            <select
               name="category"
-              defaultValue={editingItem?.category ?? ''}
-              placeholder="Ej: Alimentación"
+              defaultValue={editingItem?.category ?? CATEGORIES[0]}
               required
               className="w-full bg-slate-50 text-slate-900 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+            >
+              {legacyCategory && <option value={legacyCategory}>{legacyCategory}</option>}
+              {CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
           </div>
+        </div>
+        <div>
+          <label className="block text-xs font-bold text-slate-400 uppercase mb-1">
+            Comercio (opcional)
+          </label>
+          <input
+            name="merchant"
+            defaultValue={editingItem?.merchant ?? ''}
+            maxLength={100}
+            placeholder="Ej: Superseis, Stock, Biggie, Petrobras"
+            className="w-full bg-slate-50 text-slate-900 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
         </div>
         <div>
           <label className="block text-xs font-bold text-slate-400 uppercase mb-1">

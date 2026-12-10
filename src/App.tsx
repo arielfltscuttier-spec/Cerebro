@@ -33,9 +33,21 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { format, parseISO } from 'date-fns';
+import { format, parseISO, subMonths } from 'date-fns';
 import { auth, db } from './lib/firebase';
-import { cn } from './lib/format';
+import { cn, nextDueDate } from './lib/format';
+import {
+  getBrowserNotificationPermission,
+  getBudgetAlerts,
+  getDailyTip,
+  getDueAlerts,
+  getMonthlyExpensesByCategory,
+  getMonthlyExpensesByMerchant,
+  isBrowserNotificationsEnabled,
+  isBrowserNotificationSupported,
+  notifyTodayAndTomorrowDues,
+  setBrowserNotificationsEnabled,
+} from './lib/alerts';
 import {
   accountHasTransactions,
   confirmPendingTransaction,
@@ -44,19 +56,24 @@ import {
   deleteRecord,
   handleFirestoreError,
   loadSampleUserData,
+  markRecurringPaymentPaid,
   regenerateUserRadarToken,
   rejectPendingTransaction,
   saveAccount,
   saveBenefit,
+  saveBudget,
   saveCard,
   saveEnvelope,
+  saveRecurringPayment,
   saveTransaction,
   uploadReceiptImage,
   type AccountPayload,
   type BenefitPayload,
+  type BudgetPayload,
   type CardPayload,
   type ConfirmPendingOptions,
   type EnvelopePayload,
+  type RecurringPaymentPayload,
   type TransactionPayload,
 } from './lib/services';
 import type {
@@ -64,12 +81,14 @@ import type {
   ActiveTab,
   ActiveWarranty,
   Benefit,
+  Budget,
   Card,
   ConfirmDialogState,
   DeletableCollection,
   Envelope,
   ModalState,
   PendingTransaction,
+  RecurringPayment,
   ToastMessage,
   Transaction,
   UserProfile,
@@ -86,11 +105,14 @@ import { SettingsTab } from './components/tabs/SettingsTab';
 import { AccountModal } from './components/modals/AccountModal';
 import { CardModal } from './components/modals/CardModal';
 import { EnvelopeModal } from './components/modals/EnvelopeModal';
+import { BudgetModal } from './components/modals/BudgetModal';
 import { TransactionModal } from './components/modals/TransactionModal';
 import { BenefitModal } from './components/modals/BenefitModal';
+import { RecurringPaymentModal } from './components/modals/RecurringPaymentModal';
 import { ReceiptViewerModal } from './components/modals/ReceiptViewerModal';
 
 const StrategyTab = lazy(() => import('./components/tabs/StrategyTab'));
+const SupermarketTab = lazy(() => import('./components/tabs/SupermarketTab'));
 
 function formatAuthError(error: unknown): string {
   const errObj = error as { code?: string; message?: string } | null;
@@ -128,10 +150,22 @@ export default function App() {
   const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
   const [benefits, setBenefits] = useState<Benefit[]>([]);
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [recurringPayments, setRecurringPayments] = useState<RecurringPayment[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
+  const [cardsLoaded, setCardsLoaded] = useState(false);
+  const [recurringLoaded, setRecurringLoaded] = useState(false);
   const [isLoadingSampleData, setIsLoadingSampleData] = useState(false);
   const [sampleDataLoaded, setSampleDataLoaded] = useState(false);
   const [isRegeneratingToken, setIsRegeneratingToken] = useState(false);
+
+  // Browser notification state
+  const [browserNotificationsEnabled, setBrowserNotificationsEnabledState] = useState<boolean>(() =>
+    isBrowserNotificationsEnabled()
+  );
+  const [browserNotificationPermission, setBrowserNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getBrowserNotificationPermission());
 
   // UI & Notification States
   const [appError, setAppError] = useState<string | null>(null);
@@ -186,6 +220,27 @@ export default function App() {
     [allTransactions]
   );
 
+  const dueAlerts = useMemo(
+    () => getDueAlerts(cards, recurringPayments),
+    [cards, recurringPayments]
+  );
+
+  const budgetAlerts = useMemo(
+    () => getBudgetAlerts(budgets, allTransactions),
+    [budgets, allTransactions]
+  );
+
+  const dailyTip = useMemo(
+    () => getDailyTip(allTransactions, benefits),
+    [allTransactions, benefits]
+  );
+
+  // Daily browser notifications on app open for today/tomorrow dues
+  useEffect(() => {
+    if (!user || !cardsLoaded || !recurringLoaded || !browserNotificationsEnabled) return;
+    notifyTodayAndTomorrowDues(dueAlerts);
+  }, [user, cardsLoaded, recurringLoaded, browserNotificationsEnabled, dueAlerts]);
+
   // Auth Listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
@@ -201,7 +256,11 @@ export default function App() {
         setAllTransactions([]);
         setPendingTransactions([]);
         setBenefits([]);
+        setBudgets([]);
+        setRecurringPayments([]);
         setAccountsLoaded(false);
+        setCardsLoaded(false);
+        setRecurringLoaded(false);
         setSampleDataLoaded(false);
       }
     });
@@ -213,6 +272,8 @@ export default function App() {
     if (!user) return;
     setAppError(null);
     setAccountsLoaded(false);
+    setCardsLoaded(false);
+    setRecurringLoaded(false);
 
     const qAccounts = query(collection(db, 'accounts'), where('ownerId', '==', user.uid));
     const qCards = query(collection(db, 'cards'), where('ownerId', '==', user.uid));
@@ -229,6 +290,11 @@ export default function App() {
       where('status', '==', 'pending')
     );
     const qBenefits = query(collection(db, 'benefits'), where('ownerId', '==', user.uid));
+    const qBudgets = query(collection(db, 'budgets'), where('ownerId', '==', user.uid));
+    const qRecurring = query(
+      collection(db, 'recurring_payments'),
+      where('ownerId', '==', user.uid)
+    );
     const userDocRef = doc(db, 'users', user.uid);
 
     const unsubProfile = onSnapshot(
@@ -260,8 +326,14 @@ export default function App() {
 
     const unsubCards = onSnapshot(
       qCards,
-      (snap) => setCards(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Card)),
-      (err) => handleFirestoreError(err, 'list', 'cards', user, setAppError)
+      (snap) => {
+        setCards(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Card));
+        setCardsLoaded(true);
+      },
+      (err) => {
+        setCardsLoaded(true);
+        handleFirestoreError(err, 'list', 'cards', user, setAppError);
+      }
     );
 
     const unsubEnvelopes = onSnapshot(
@@ -291,6 +363,26 @@ export default function App() {
       (err) => handleFirestoreError(err, 'list', 'benefits', user, setAppError)
     );
 
+    const unsubBudgets = onSnapshot(
+      qBudgets,
+      (snap) => setBudgets(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Budget)),
+      (err) => handleFirestoreError(err, 'list', 'budgets', user, setAppError)
+    );
+
+    const unsubRecurring = onSnapshot(
+      qRecurring,
+      (snap) => {
+        setRecurringPayments(
+          snap.docs.map((d) => ({ id: d.id, ...d.data() }) as RecurringPayment)
+        );
+        setRecurringLoaded(true);
+      },
+      (err) => {
+        setRecurringLoaded(true);
+        handleFirestoreError(err, 'list', 'recurring_payments', user, setAppError);
+      }
+    );
+
     return () => {
       unsubProfile();
       unsubAccounts();
@@ -299,6 +391,8 @@ export default function App() {
       unsubAllTransactions();
       unsubPending();
       unsubBenefits();
+      unsubBudgets();
+      unsubRecurring();
     };
   }, [user]);
 
@@ -384,15 +478,53 @@ export default function App() {
     }
   };
 
+  const handleToggleBrowserNotifications = async () => {
+    if (!isBrowserNotificationSupported()) {
+      showToast('Este navegador no soporta notificaciones.', 'error');
+      return;
+    }
+
+    if (browserNotificationsEnabled) {
+      setBrowserNotificationsEnabled(false);
+      setBrowserNotificationsEnabledState(false);
+      showToast('Notificaciones del navegador desactivadas.', 'info');
+      return;
+    }
+
+    try {
+      const permission = await Notification.requestPermission();
+      setBrowserNotificationPermission(permission);
+      if (permission === 'granted') {
+        setBrowserNotificationsEnabled(true);
+        setBrowserNotificationsEnabledState(true);
+        const sent = notifyTodayAndTomorrowDues(dueAlerts);
+        showToast(
+          sent > 0
+            ? `Notificaciones activadas (${sent} aviso${sent === 1 ? '' : 's'} enviado${sent === 1 ? '' : 's'} hoy).`
+            : 'Notificaciones del navegador activadas.',
+          'success'
+        );
+      } else if (permission === 'denied') {
+        setBrowserNotificationsEnabled(false);
+        setBrowserNotificationsEnabledState(false);
+        showToast('Permiso de notificaciones denegado por el navegador.', 'error');
+      } else {
+        showToast('No se otorgó permiso para notificaciones.', 'info');
+      }
+    } catch {
+      showToast('No se pudo solicitar el permiso de notificaciones.', 'error');
+    }
+  };
+
   const handleSaveCard = async (
     payload: CardPayload,
-    existingId?: string
+    existingItem?: Card | null
   ): Promise<string | null> => {
     if (!user) return 'Sesión no disponible.';
     try {
-      await saveCard(user.uid, payload, existingId);
+      await saveCard(user.uid, payload, existingItem);
       closeModal();
-      showToast(existingId ? 'Tarjeta actualizada.' : 'Tarjeta registrada.', 'success');
+      showToast(existingItem ? 'Tarjeta actualizada.' : 'Tarjeta registrada.', 'success');
       return null;
     } catch (err) {
       let msg = 'No se pudo guardar la tarjeta.';
@@ -400,6 +532,45 @@ export default function App() {
         msg = m;
       });
       return msg;
+    }
+  };
+
+  const handleSaveRecurringPayment = async (
+    payload: RecurringPaymentPayload,
+    existingItem?: RecurringPayment | null
+  ): Promise<string | null> => {
+    if (!user) return 'Sesión no disponible.';
+    try {
+      await saveRecurringPayment(user.uid, payload, existingItem);
+      closeModal();
+      showToast(
+        existingItem ? 'Pago recurrente actualizado.' : 'Pago recurrente guardado.',
+        'success'
+      );
+      return null;
+    } catch (err) {
+      let msg = 'No se pudo guardar el pago recurrente.';
+      handleFirestoreError(err, 'write', 'recurring_payments', user, (m) => {
+        msg = m;
+      });
+      return msg;
+    }
+  };
+
+  const handleMarkRecurringPaid = async (
+    payment: RecurringPayment,
+    accountId: string
+  ): Promise<void> => {
+    if (!user) return;
+    setAppError(null);
+    try {
+      await markRecurringPaymentPaid(user.uid, payment, accountId, accounts);
+      showToast(`"${payment.name}" marcado como pagado y descontado de la cuenta.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, 'write', 'recurring_payments', user, (msg) => {
+        setAppError(msg);
+        showToast(msg, 'error');
+      });
     }
   };
 
@@ -441,6 +612,25 @@ export default function App() {
     }
   };
 
+  const handleSaveBudget = async (
+    payload: BudgetPayload,
+    existingItem?: Budget | null
+  ): Promise<string | null> => {
+    if (!user) return 'Sesión no disponible.';
+    try {
+      await saveBudget(user.uid, payload, existingItem);
+      closeModal();
+      showToast(existingItem ? 'Presupuesto actualizado.' : 'Presupuesto guardado.', 'success');
+      return null;
+    } catch (err) {
+      let msg = 'No se pudo guardar el presupuesto.';
+      handleFirestoreError(err, 'write', 'budgets', user, (m) => {
+        msg = m;
+      });
+      return msg;
+    }
+  };
+
   const handleSaveTransaction = async (
     payload: Omit<TransactionPayload, 'receiptUrl'> & {
       receiptFile?: File;
@@ -467,6 +657,7 @@ export default function App() {
           amount: payload.amount,
           description: payload.description,
           category: payload.category,
+          merchant: payload.merchant,
           type: payload.type,
           accountId: payload.accountId,
           tags: payload.tags,
@@ -601,6 +792,7 @@ export default function App() {
         amount: number;
         detectedAccount: string;
         detectedCategory: string;
+        merchant?: string;
         detectedAccountId?: string;
         detectedCardId?: string;
       };
@@ -610,6 +802,10 @@ export default function App() {
         rawText: manualScanText,
         detectedAccount: parsed.detectedAccount,
         detectedCategory: parsed.detectedCategory,
+        merchant:
+          typeof parsed.merchant === 'string' && parsed.merchant.trim()
+            ? parsed.merchant.trim()
+            : undefined,
         detectedAccountId:
           typeof parsed.detectedAccountId === 'string' && parsed.detectedAccountId
             ? parsed.detectedAccountId
@@ -644,8 +840,11 @@ export default function App() {
     try {
       const idToken = await auth.currentUser.getIdToken();
       const now = new Date();
+      const prevDate = subMonths(now, 1);
       const currentYear = now.getFullYear();
       const currentMonth = now.getMonth();
+      const currentMonthKey = format(now, 'yyyy-MM');
+      const previousMonthKey = format(prevDate, 'yyyy-MM');
 
       const currentMonthTransactions = allTransactions.filter((t) => {
         try {
@@ -655,6 +854,27 @@ export default function App() {
           return false;
         }
       });
+
+      const currentMonthByCategory = getMonthlyExpensesByCategory(
+        allTransactions,
+        currentYear,
+        currentMonth
+      );
+      const previousMonthByCategory = getMonthlyExpensesByCategory(
+        allTransactions,
+        prevDate.getFullYear(),
+        prevDate.getMonth()
+      );
+      const currentMonthByMerchant = getMonthlyExpensesByMerchant(
+        allTransactions,
+        currentYear,
+        currentMonth
+      );
+      const previousMonthByMerchant = getMonthlyExpensesByMerchant(
+        allTransactions,
+        prevDate.getFullYear(),
+        prevDate.getMonth()
+      );
 
       const totalsByCategory: Record<string, { income: number; expense: number; net: number }> = {};
       const totalsByTag: Record<string, { income: number; expense: number; net: number }> = {};
@@ -685,27 +905,57 @@ export default function App() {
       }
 
       const context = {
-        month: format(now, 'yyyy-MM'),
+        month: currentMonthKey,
+        previousMonth: previousMonthKey,
         accounts: accounts.map((a) => ({
           id: a.id,
           name: a.name,
           balance: a.balance,
           type: a.type,
         })),
-        cards: cards.map((c) => ({
-          id: c.id,
-          name: c.name,
-          dueDate: c.dueDate,
-          limit: c.limit,
-          currentBalance: c.currentBalance,
-        })),
-        benefits: benefits.map((b) => ({
-          title: b.title,
-          bank: b.bank,
-          days: b.days,
-          discount: b.discount,
-          category: b.category,
-        })),
+        cards: cards.map((c) => {
+          const nextDue = nextDueDate(c, now);
+          return {
+            id: c.id,
+            name: c.name,
+            dueDate: nextDue ? format(nextDue, 'yyyy-MM-dd') : c.dueDate,
+            closingDay: c.closingDay,
+            dueDay: c.dueDay,
+            limit: c.limit,
+            currentBalance: c.currentBalance,
+          };
+        }),
+        budgets: budgets.map((b) => {
+          const spentThisMonth = currentMonthByCategory[b.category] || 0;
+          const usagePercent =
+            b.monthlyLimit > 0 ? Math.round((spentThisMonth / b.monthlyLimit) * 100) : 0;
+          return {
+            category: b.category,
+            monthlyLimit: b.monthlyLimit,
+            spentThisMonth,
+            usagePercent,
+          };
+        }),
+        recurringPayments: recurringPayments
+          .filter((rp) => rp.isActive)
+          .map((rp) => ({
+            name: rp.name,
+            amount: rp.amount,
+            dueDay: rp.dueDay,
+            category: rp.category,
+            lastPaidMonth: rp.lastPaidMonth,
+            isPaidThisMonth: rp.lastPaidMonth === currentMonthKey,
+          })),
+        benefits: benefits
+          .filter((b) => b.isActive)
+          .map((b) => ({
+            title: b.title,
+            bank: b.bank,
+            days: b.days,
+            discount: b.discount,
+            category: b.category,
+            description: b.description,
+          })),
         envelopes: envelopes.map((e) => ({
           name: e.name,
           currentAmount: e.currentAmount,
@@ -716,12 +966,17 @@ export default function App() {
         totalDeuda,
         totalReservado,
         saldoLibreReal,
+        currentMonthByCategory,
+        previousMonthByCategory,
+        currentMonthByMerchant,
+        previousMonthByMerchant,
         currentMonthTransactions: currentMonthTransactions.map((t) => ({
           date: t.date,
           desc: t.description,
           amount: t.amount,
           type: t.type,
           category: t.category,
+          merchant: t.merchant,
           tags: t.tags || [],
         })),
         totalsByCategory,
@@ -879,6 +1134,7 @@ export default function App() {
             onClick={() => setActiveTab('control')}
             icon={Calendar}
             label="Control"
+            badge={dueAlerts.length}
           />
           <NavItem
             active={activeTab === 'settings'}
@@ -960,6 +1216,12 @@ export default function App() {
                     <span className="font-light">RACIÓN</span>
                   </>
                 )}
+                {activeTab === 'supermarket' && (
+                  <>
+                    <span className="text-indigo-400">SUPER</span>
+                    <span className="font-light">MERCADO</span>
+                  </>
+                )}
               </h2>
               <p className="text-[10px] font-black text-slate-500 uppercase tracking-[0.3em] mt-2 flex items-center gap-2">
                 <span className="w-1 h-1 bg-slate-500 rounded-full" />
@@ -1011,6 +1273,11 @@ export default function App() {
           {activeTab === 'dashboard' && (
             <DashboardTab
               accounts={accounts}
+              cards={cards}
+              dueAlerts={dueAlerts}
+              budgetAlerts={budgetAlerts}
+              dailyTip={dailyTip}
+              allTransactions={allTransactions}
               recentTransactions={recentTransactions}
               benefits={benefits}
               totalPatrimonio={totalPatrimonio}
@@ -1023,7 +1290,34 @@ export default function App() {
               onOpenAccountModal={(acc) =>
                 setModalState({ type: 'account', item: acc ?? null })
               }
+              onOpenControl={() => setActiveTab('control')}
+              onOpenSupermarket={() => setActiveTab('supermarket')}
+              onOpenEnvelopes={() => setActiveTab('envelopes')}
+              onOpenRadar={() => setActiveTab('radar')}
+              onOpenHistory={() => setActiveTab('history')}
             />
+          )}
+
+          {activeTab === 'supermarket' && (
+            <Suspense
+              fallback={
+                <div className="py-20 text-center text-xs font-black uppercase tracking-widest text-slate-500">
+                  Cargando Supermercado...
+                </div>
+              }
+            >
+              <SupermarketTab
+                allTransactions={allTransactions}
+                benefits={benefits}
+                onBack={() => setActiveTab('dashboard')}
+                onOpenBenefitModal={(benefit) =>
+                  setModalState({ type: 'benefit', item: benefit ?? null })
+                }
+                onOpenTransactionModal={(tx) =>
+                  setModalState({ type: 'transaction', item: tx ?? null })
+                }
+              />
+            </Suspense>
           )}
 
           {activeTab === 'radar' && (
@@ -1048,8 +1342,13 @@ export default function App() {
           {activeTab === 'envelopes' && (
             <EnvelopesTab
               envelopes={envelopes}
+              budgets={budgets}
+              allTransactions={allTransactions}
               onOpenEnvelopeModal={(env) =>
                 setModalState({ type: 'envelope', item: env ?? null })
+              }
+              onOpenBudgetModal={(budget) =>
+                setModalState({ type: 'budget', item: budget ?? null })
               }
             />
           )}
@@ -1085,8 +1384,15 @@ export default function App() {
           {activeTab === 'control' && (
             <ControlTab
               cards={cards}
+              accounts={accounts}
+              recurringPayments={recurringPayments}
               onOpenCardModal={(card) => setModalState({ type: 'card', item: card ?? null })}
+              onOpenRecurringModal={(payment) =>
+                setModalState({ type: 'recurring', item: payment ?? null })
+              }
+              onMarkRecurringPaid={handleMarkRecurringPaid}
               onOpenStrategy={() => setActiveTab('strategy')}
+              onNotify={showToast}
             />
           )}
 
@@ -1095,6 +1401,9 @@ export default function App() {
               user={user}
               userProfile={userProfile}
               isRegeneratingToken={isRegeneratingToken}
+              browserNotificationsEnabled={browserNotificationsEnabled}
+              browserNotificationPermission={browserNotificationPermission}
+              onToggleBrowserNotifications={handleToggleBrowserNotifications}
               onRegenerateToken={handleRegenerateRadarToken}
               onLogout={handleLogout}
               onNotify={showToast}
@@ -1149,6 +1458,26 @@ export default function App() {
           onSave={handleSaveBenefit}
           onDelete={(benefit) => requestDelete('benefits', benefit.id, benefit.title)}
         />
+
+        <RecurringPaymentModal
+          isOpen={modalState?.type === 'recurring'}
+          editingItem={modalState?.type === 'recurring' ? modalState.item : null}
+          accounts={accounts}
+          onClose={closeModal}
+          onSave={handleSaveRecurringPayment}
+          onDelete={(payment) =>
+            requestDelete('recurring_payments', payment.id, payment.name)
+          }
+        />
+
+        <BudgetModal
+          isOpen={modalState?.type === 'budget'}
+          editingItem={modalState?.type === 'budget' ? modalState.item : null}
+          existingBudgets={budgets}
+          onClose={closeModal}
+          onSave={handleSaveBudget}
+          onDelete={(budget) => requestDelete('budgets', budget.id, budget.category)}
+        />
       </main>
 
       {/* Bottom Navigation Mobile (includes Control tab with Calendar icon) */}
@@ -1197,6 +1526,7 @@ export default function App() {
           active={activeTab === 'control'}
           onClick={() => setActiveTab('control')}
           icon={Calendar}
+          badge={dueAlerts.length}
           label="Control"
         />
         <NavIconButton
@@ -1282,7 +1612,9 @@ const NavIconButton: React.FC<NavIconButtonProps> = ({
   >
     <Icon size={22} />
     {badge ? (
-      <span className="absolute top-2 right-2 w-2 h-2 bg-indigo-500 rounded-full border border-slate-950" />
+      <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-indigo-500 text-[9px] font-black text-white rounded-full flex items-center justify-center border border-slate-950">
+        {badge > 9 ? '9+' : badge}
+      </span>
     ) : null}
     {active && (
       <motion.div

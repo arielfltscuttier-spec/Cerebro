@@ -40,7 +40,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     const balance = parseStrictAmount(formData.get('balance'), { allowNegative: true });
     const rawType = String(formData.get('type') || 'bank');
     const type: Account['type'] =
-      rawType === 'savings' || rawType === 'wallet' ? rawType : 'bank';
+      rawType === 'savings' || rawType === 'wallet' || rawType === 'cash' ? rawType : 'bank';
 
     if (!name) {
       setFormError('Ingresa un nombre válido para la cuenta.');
@@ -113,7 +113,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               Banco (Operativo)
             </option>
             <option value="wallet" className="bg-slate-900 text-white">
-              Billetera / Efectivo
+              Billetera Digital
+            </option>
+            <option value="cash" className="bg-slate-900 text-white">
+              Efectivo / Caja
             </option>
             <option value="savings" className="bg-slate-900 text-white">
               Ahorro / Cooperativa

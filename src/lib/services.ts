@@ -4,6 +4,7 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getDoc,
   getDocs,
   increment,
   limit,
@@ -15,14 +16,17 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User } from 'firebase/auth';
+import { addMonths, format, setDate } from 'date-fns';
 import { db, storage } from './firebase';
 import type {
   Account,
   Benefit,
+  Budget,
   Card,
   DeletableCollection,
   Envelope,
   PendingTransaction,
+  RecurringPayment,
   Transaction,
   UserProfile,
   WarrantyInfo,
@@ -68,8 +72,21 @@ export function handleFirestoreError(
     return;
   }
 
+  if (error instanceof ServiceValidationError) {
+    console.error(`Service Validation Error (${operationType}${path ? ` - ${path}` : ''}):`, message);
+    onErrorMessage?.(error.message);
+    return;
+  }
+
   console.error(`Firestore Error (${operationType}${path ? ` - ${path}` : ''}):`, code || message);
   onErrorMessage?.(`Error en la operación (${operationType}): no se pudo completar la solicitud.`);
+}
+
+export class ServiceValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ServiceValidationError';
+  }
 }
 
 export async function createUserProfile(user: User): Promise<void> {
@@ -110,9 +127,13 @@ export async function loadSampleUserData(uid: string): Promise<boolean> {
     batch.set(doc(collection(db, 'accounts')), acc);
   }
 
+  const nextMonth = addMonths(new Date(), 1);
+  const dueDate15 = format(setDate(nextMonth, 15), 'yyyy-MM-dd');
+  const dueDate20 = format(setDate(nextMonth, 20), 'yyyy-MM-dd');
+
   const initialCards: Array<Omit<Card, 'id'>> = [
-    { name: 'Itaú Visa', dueDate: '2026-04-15', limit: 10000000, currentBalance: 3500000, ownerId: uid },
-    { name: 'Continental MC', dueDate: '2026-04-20', limit: 15000000, currentBalance: 1200000, ownerId: uid },
+    { name: 'Itaú Visa', dueDate: dueDate15, limit: 10000000, currentBalance: 3500000, ownerId: uid },
+    { name: 'Continental MC', dueDate: dueDate20, limit: 15000000, currentBalance: 1200000, ownerId: uid },
   ];
   for (const card of initialCards) {
     batch.set(doc(collection(db, 'cards')), card);
@@ -205,6 +226,8 @@ export async function saveAccount(
 export interface CardPayload {
   name: string;
   dueDate: string;
+  closingDay?: number;
+  dueDay?: number;
   limit: number;
   currentBalance: number;
 }
@@ -212,9 +235,9 @@ export interface CardPayload {
 export async function saveCard(
   uid: string,
   payload: CardPayload,
-  existingId?: string
+  existingItem?: Card | null
 ): Promise<void> {
-  const data: Omit<Card, 'id'> = {
+  const data: Record<string, unknown> = {
     name: payload.name.slice(0, 100),
     dueDate: payload.dueDate,
     limit: payload.limit,
@@ -222,11 +245,102 @@ export async function saveCard(
     ownerId: uid,
   };
 
-  if (existingId) {
-    await updateDoc(doc(db, 'cards', existingId), data);
+  if (typeof payload.closingDay === 'number') {
+    data.closingDay = payload.closingDay;
+  } else if (existingItem?.closingDay !== undefined) {
+    data.closingDay = deleteField();
+  }
+
+  if (typeof payload.dueDay === 'number') {
+    data.dueDay = payload.dueDay;
+  } else if (existingItem?.dueDay !== undefined) {
+    data.dueDay = deleteField();
+  }
+
+  if (existingItem) {
+    await updateDoc(doc(db, 'cards', existingItem.id), data);
   } else {
     await addDoc(collection(db, 'cards'), data);
   }
+}
+
+export interface RecurringPaymentPayload {
+  name: string;
+  amount: number;
+  dueDay: number;
+  category: string;
+  accountId?: string;
+  isActive: boolean;
+}
+
+export async function saveRecurringPayment(
+  uid: string,
+  payload: RecurringPaymentPayload,
+  existingItem?: RecurringPayment | null
+): Promise<void> {
+  const data: Record<string, unknown> = {
+    name: payload.name.slice(0, 100),
+    amount: payload.amount,
+    dueDay: payload.dueDay,
+    category: payload.category.slice(0, 100),
+    isActive: payload.isActive,
+    ownerId: uid,
+  };
+
+  if (payload.accountId) {
+    data.accountId = payload.accountId;
+  } else if (existingItem?.accountId) {
+    data.accountId = deleteField();
+  }
+
+  if (existingItem) {
+    await updateDoc(doc(db, 'recurring_payments', existingItem.id), data);
+  } else {
+    await addDoc(collection(db, 'recurring_payments'), data);
+  }
+}
+
+export async function markRecurringPaymentPaid(
+  uid: string,
+  payment: RecurringPayment,
+  accountId: string,
+  accounts: Account[],
+  referenceDate: Date = new Date()
+): Promise<void> {
+  if (!accountId || !accounts.some((a) => a.id === accountId)) {
+    throw new ServiceValidationError('Selecciona una cuenta válida para registrar el pago.');
+  }
+
+  const paidAmount = Math.abs(payment.amount);
+  const currentMonth = format(referenceDate, 'yyyy-MM');
+  const batch = writeBatch(db);
+  const txRef = doc(collection(db, 'transactions'));
+
+  batch.set(txRef, {
+    amount: -paidAmount,
+    description: payment.name.slice(0, 200),
+    category: payment.category.slice(0, 100),
+    date: referenceDate.toISOString(),
+    type: 'expense',
+    accountId,
+    ownerId: uid,
+    tags: ['Recurrente'],
+  });
+
+  batch.update(doc(db, 'accounts', accountId), {
+    balance: increment(-paidAmount),
+  });
+
+  const recurringUpdate: Record<string, unknown> = {
+    lastPaidMonth: currentMonth,
+  };
+  if (payment.accountId && !accounts.some((a) => a.id === payment.accountId)) {
+    recurringUpdate.accountId = accountId;
+  }
+
+  batch.update(doc(db, 'recurring_payments', payment.id), recurringUpdate);
+
+  await batch.commit();
 }
 
 export interface EnvelopePayload {
@@ -288,6 +402,29 @@ export async function saveBenefit(
   }
 }
 
+export interface BudgetPayload {
+  category: string;
+  monthlyLimit: number;
+}
+
+export async function saveBudget(
+  uid: string,
+  payload: BudgetPayload,
+  existingItem?: Budget | null
+): Promise<void> {
+  const data: Omit<Budget, 'id'> = {
+    category: payload.category.trim().slice(0, 100),
+    monthlyLimit: payload.monthlyLimit,
+    ownerId: uid,
+  };
+
+  if (existingItem) {
+    await updateDoc(doc(db, 'budgets', existingItem.id), data);
+  } else {
+    await addDoc(collection(db, 'budgets'), data);
+  }
+}
+
 export async function uploadReceiptImage(uid: string, file: File): Promise<string> {
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
   const receiptRef = ref(storage, `receipts/${uid}/${Date.now()}-${safeName}`);
@@ -299,6 +436,7 @@ export interface TransactionPayload {
   amount: number; // already signed (+ income, - expense)
   description: string;
   category: string;
+  merchant?: string;
   type: 'income' | 'expense';
   accountId: string;
   tags: string[];
@@ -316,6 +454,7 @@ export async function saveTransaction(
   const batch = writeBatch(db);
   const accountIds = new Set(accounts.map((a) => a.id));
   const cardIds = new Set(cards.map((c) => c.id));
+  const cleanMerchant = payload.merchant?.trim().slice(0, 100) || '';
 
   if (editingItem) {
     const oldAmount = Number(editingItem.amount);
@@ -329,6 +468,12 @@ export async function saveTransaction(
       accountId: payload.accountId,
       tags: payload.tags.slice(0, 10),
     };
+
+    if (cleanMerchant) {
+      updateData.merchant = cleanMerchant;
+    } else if (editingItem.merchant) {
+      updateData.merchant = deleteField();
+    }
 
     if (payload.receiptUrl) {
       updateData.receiptUrl = payload.receiptUrl;
@@ -377,6 +522,9 @@ export async function saveTransaction(
       tags: payload.tags.slice(0, 10),
     };
 
+    if (cleanMerchant) {
+      createData.merchant = cleanMerchant;
+    }
     if (payload.receiptUrl) {
       createData.receiptUrl = payload.receiptUrl;
     }
@@ -426,19 +574,59 @@ export async function deleteRecord(
   cards: Card[]
 ): Promise<void> {
   if (collectionName === 'transactions') {
-    const tx = allTransactions.find((t) => t.id === id);
+    let tx: Transaction | undefined = allTransactions.find((t) => t.id === id);
+
+    if (!tx) {
+      const txSnap = await getDoc(doc(db, 'transactions', id));
+      if (!txSnap.exists()) {
+        throw new ServiceValidationError('No se encontró la transacción para revertir el saldo.');
+      }
+      tx = { id: txSnap.id, ...txSnap.data() } as Transaction;
+    }
+
+    if (typeof tx.amount !== 'number' || !Number.isFinite(tx.amount) || !tx.accountId) {
+      throw new ServiceValidationError(
+        'La transacción no tiene datos válidos de cuenta o monto para revertir el saldo.'
+      );
+    }
+
     const batch = writeBatch(db);
-    if (tx) {
-      if (accounts.some((a) => a.id === tx.accountId)) {
+    let reverted = false;
+
+    if (accounts.some((a) => a.id === tx.accountId)) {
+      batch.update(doc(db, 'accounts', tx.accountId), {
+        balance: increment(-tx.amount),
+      });
+      reverted = true;
+    } else if (cards.some((c) => c.id === tx.accountId)) {
+      batch.update(doc(db, 'cards', tx.accountId), {
+        currentBalance: increment(tx.amount),
+      });
+      reverted = true;
+    } else {
+      const [accSnap, cardSnap] = await Promise.all([
+        getDoc(doc(db, 'accounts', tx.accountId)),
+        getDoc(doc(db, 'cards', tx.accountId)),
+      ]);
+      if (accSnap.exists()) {
         batch.update(doc(db, 'accounts', tx.accountId), {
           balance: increment(-tx.amount),
         });
-      } else if (cards.some((c) => c.id === tx.accountId)) {
+        reverted = true;
+      } else if (cardSnap.exists()) {
         batch.update(doc(db, 'cards', tx.accountId), {
           currentBalance: increment(tx.amount),
         });
+        reverted = true;
       }
     }
+
+    if (!reverted) {
+      throw new ServiceValidationError(
+        'No se puede eliminar la transacción porque la cuenta o tarjeta asociada no existe para revertir el saldo.'
+      );
+    }
+
     batch.delete(doc(db, 'transactions', id));
     await batch.commit();
     return;
@@ -452,6 +640,7 @@ export interface ConfirmPendingOptions {
   targetId: string;
   amount: number; // signed: >0 income, <0 expense
   category: string;
+  merchant?: string;
 }
 
 export async function confirmPendingTransaction(
@@ -461,8 +650,9 @@ export async function confirmPendingTransaction(
 ): Promise<void> {
   const batch = writeBatch(db);
   const txRef = doc(collection(db, 'transactions'));
+  const cleanMerchant = (options.merchant ?? pending.merchant ?? '').trim().slice(0, 100);
 
-  batch.set(txRef, {
+  const txData: Record<string, unknown> = {
     amount: options.amount,
     description: (pending.rawText || 'Movimiento detectado').slice(0, 200),
     category: (options.category || 'Varios').slice(0, 100),
@@ -472,7 +662,13 @@ export async function confirmPendingTransaction(
     ownerId: uid,
     tags: [],
     confirmedAt: new Date().toISOString(),
-  });
+  };
+
+  if (cleanMerchant) {
+    txData.merchant = cleanMerchant;
+  }
+
+  batch.set(txRef, txData);
 
   if (options.targetType === 'account') {
     batch.update(doc(db, 'accounts', options.targetId), {
@@ -502,6 +698,7 @@ export interface ManualPendingPayload {
   rawText: string;
   detectedAccount: string;
   detectedCategory: string;
+  merchant?: string;
   detectedAccountId?: string;
   detectedCardId?: string;
 }
@@ -510,6 +707,7 @@ export async function createManualPendingTransaction(
   uid: string,
   payload: ManualPendingPayload
 ): Promise<void> {
+  const cleanMerchant = payload.merchant?.trim().slice(0, 100) || '';
   const pendingPayload: Record<string, unknown> = {
     amount: payload.amount,
     rawText: payload.rawText.trim().slice(0, 1000),
@@ -521,6 +719,9 @@ export async function createManualPendingTransaction(
     source: 'Manual',
   };
 
+  if (cleanMerchant) {
+    pendingPayload.merchant = cleanMerchant;
+  }
   if (payload.detectedAccountId) {
     pendingPayload.detectedAccountId = payload.detectedAccountId;
   }

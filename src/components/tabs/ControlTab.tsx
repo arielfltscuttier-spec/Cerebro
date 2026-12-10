@@ -1,27 +1,75 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { BrainCircuit, Calendar, CreditCard, Plus } from 'lucide-react';
-import { addDays, format, isAfter, parseISO } from 'date-fns';
-import type { Card } from '../../types';
-import { cn, formatGs } from '../../lib/format';
+import { BrainCircuit, Calendar, Check, CreditCard, Plus, Repeat } from 'lucide-react';
+import { differenceInCalendarDays, format, startOfDay } from 'date-fns';
+import type { Account, Card, RecurringPayment } from '../../types';
+import { cn, currentMonthDueDate, formatGs, nextDueDate } from '../../lib/format';
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
 
 interface ControlTabProps {
   cards: Card[];
+  accounts: Account[];
+  recurringPayments: RecurringPayment[];
   onOpenCardModal: (card?: Card | null) => void;
+  onOpenRecurringModal: (payment?: RecurringPayment | null) => void;
+  onMarkRecurringPaid: (payment: RecurringPayment, accountId: string) => Promise<void>;
   onOpenStrategy: () => void;
+  onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
 export const ControlTab: React.FC<ControlTabProps> = ({
   cards,
+  accounts,
+  recurringPayments,
   onOpenCardModal,
+  onOpenRecurringModal,
+  onMarkRecurringPaid,
   onOpenStrategy,
+  onNotify,
 }) => {
+  const [selectedAccounts, setSelectedAccounts] = useState<Record<string, string>>({});
+  const [payingId, setPayingId] = useState<string | null>(null);
+
+  const today = startOfDay(new Date());
+  const currentMonthKey = format(today, 'yyyy-MM');
+
   const totalLimit = cards.reduce((acc, c) => acc + c.limit, 0);
   const totalDebt = cards.reduce((acc, c) => acc + c.currentBalance, 0);
   const totalAvailable = totalLimit - totalDebt;
-  const sortedCards = [...cards].sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+
+  const sortedCards = [...cards].sort((a, b) => {
+    const dueA = nextDueDate(a, today)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    const dueB = nextDueDate(b, today)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    return dueA - dueB;
+  });
+
+  const sortedRecurring = [...recurringPayments].sort((a, b) => a.dueDay - b.dueDay);
+
+  const resolveAccountForPayment = (payment: RecurringPayment): string => {
+    const custom = selectedAccounts[payment.id];
+    if (custom && accounts.some((a) => a.id === custom)) return custom;
+    if (payment.accountId && accounts.some((a) => a.id === payment.accountId)) {
+      return payment.accountId;
+    }
+    return accounts[0]?.id ?? '';
+  };
+
+  const handlePayClick = async (payment: RecurringPayment) => {
+    if (payingId) return;
+    const chosenAccountId = resolveAccountForPayment(payment);
+    if (!chosenAccountId) {
+      onNotify('Primero crea o selecciona una cuenta para descontar este pago.', 'error');
+      return;
+    }
+
+    setPayingId(payment.id);
+    try {
+      await onMarkRecurringPaid(payment, chosenAccountId);
+    } finally {
+      setPayingId(null);
+    }
+  };
 
   return (
     <motion.div
@@ -56,12 +104,171 @@ export const ControlTab: React.FC<ControlTabProps> = ({
         </CardWrapper>
       </div>
 
+      {/* Pagos del mes (External & Recurring Payments) */}
+      <CardWrapper title="Pagos del mes" subtitle="Servicios, cuotas y compromisos externos">
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-3 bg-indigo-500 rounded-full" />
+            <p className="text-[10px] text-slate-500 font-black uppercase tracking-[0.2em]">
+              Ciclo <span className="font-light">{format(today, 'MM/yyyy')}</span>
+            </p>
+          </div>
+          <Button
+            variant="ghost"
+            className="py-1.5 px-3 uppercase tracking-widest text-[10px] font-black border border-white/5"
+            icon={Plus}
+            onClick={() => onOpenRecurringModal(null)}
+          >
+            Nuevo Pago
+          </Button>
+        </div>
+
+        <div className="space-y-3">
+          {sortedRecurring.map((payment) => {
+            const dueThisMonth = currentMonthDueDate(payment.dueDay, today);
+            const daysUntil = differenceInCalendarDays(dueThisMonth, today);
+            const isPaid = payment.lastPaidMonth === currentMonthKey;
+            const isOverdue = payment.isActive && !isPaid && daysUntil < 0;
+            const statusLabel = !payment.isActive
+              ? 'Inactivo'
+              : isPaid
+                ? 'Pagado'
+                : isOverdue
+                  ? 'Vencido'
+                  : 'Pendiente';
+            const selectedAccountId = resolveAccountForPayment(payment);
+
+            return (
+              <div
+                key={payment.id}
+                className={cn(
+                  'p-4 rounded-2xl border transition-all flex flex-col gap-3',
+                  !payment.isActive
+                    ? 'bg-white/[0.01] border-white/5 opacity-60'
+                    : isPaid
+                      ? 'bg-emerald-500/5 border-emerald-500/20'
+                      : isOverdue
+                        ? 'bg-rose-500/5 border-rose-500/20'
+                        : 'bg-white/[0.02] border-white/5 hover:border-indigo-500/30'
+                )}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div
+                    onClick={() => onOpenRecurringModal(payment)}
+                    className="flex items-start gap-3 cursor-pointer group flex-1 min-w-0"
+                  >
+                    <div
+                      className={cn(
+                        'p-2.5 rounded-xl border shrink-0',
+                        isPaid
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                          : isOverdue
+                            ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                            : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
+                      )}
+                    >
+                      <Repeat size={16} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs font-black text-white uppercase tracking-tight group-hover:text-indigo-400 transition-colors truncate">
+                          {payment.name}
+                        </p>
+                        <span
+                          className={cn(
+                            'text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border',
+                            !payment.isActive
+                              ? 'bg-white/5 text-slate-400 border-white/10'
+                              : isPaid
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25'
+                                : isOverdue
+                                  ? 'bg-rose-500/15 text-rose-400 border-rose-500/25'
+                                  : 'bg-amber-400/15 text-amber-400 border-amber-400/25'
+                          )}
+                        >
+                          {statusLabel}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mt-1">
+                        {payment.category} · Vence el {format(dueThisMonth, 'dd/MM')}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                    <p className="text-sm font-black text-white">{formatGs(payment.amount)}</p>
+                    <button
+                      type="button"
+                      onClick={() => onOpenRecurringModal(payment)}
+                      className="text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:text-white px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 transition-colors"
+                    >
+                      Editar
+                    </button>
+                  </div>
+                </div>
+
+                {payment.isActive && !isPaid && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-3 border-t border-white/5">
+                    <select
+                      value={selectedAccountId}
+                      onChange={(e) =>
+                        setSelectedAccounts((prev) => ({ ...prev, [payment.id]: e.target.value }))
+                      }
+                      aria-label={`Cuenta para pagar ${payment.name}`}
+                      className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
+                    >
+                      {accounts.length === 0 && (
+                        <option value="" className="bg-slate-900 text-slate-400">
+                          Sin cuentas disponibles
+                        </option>
+                      )}
+                      {accounts.map((acc) => (
+                        <option key={acc.id} value={acc.id} className="bg-slate-900 text-white">
+                          {acc.name} ({formatGs(acc.balance)})
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      variant="success"
+                      icon={Check}
+                      disabled={payingId === payment.id || accounts.length === 0}
+                      onClick={() => handlePayClick(payment)}
+                      className="text-[10px] font-black uppercase tracking-widest py-2 px-4"
+                    >
+                      {payingId === payment.id ? 'Registrando...' : 'Marcar como pagado'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {sortedRecurring.length === 0 && (
+            <div className="text-center py-8 border-2 border-dashed border-white/5 rounded-2xl">
+              <p className="text-xs text-slate-400 mb-3">
+                No tienes pagos recurrentes registrados (alquiler, ANDE, ESSAP, internet, colegio,
+                préstamos).
+              </p>
+              <Button
+                variant="secondary"
+                icon={Plus}
+                onClick={() => onOpenRecurringModal(null)}
+                className="mx-auto text-xs font-bold"
+              >
+                Agregar primer pago recurrente
+              </Button>
+            </div>
+          )}
+        </div>
+      </CardWrapper>
+
       <CardWrapper title="Estado de Líneas de Crédito">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {cards.map((card) => {
             const usagePercent =
               card.limit > 0 ? Math.min((card.currentBalance / card.limit) * 100, 100) : 0;
             const available = card.limit - card.currentBalance;
+            const due = nextDueDate(card, today);
 
             return (
               <div
@@ -75,7 +282,8 @@ export const ControlTab: React.FC<ControlTabProps> = ({
                       {card.name}
                     </p>
                     <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-none mt-1">
-                      {card.dueDate ? `Vence: ${format(parseISO(card.dueDate), 'd MMM')}` : 'Sin fecha'}
+                      {due ? `Vence: ${format(due, 'd MMM')}` : 'Sin fecha'}
+                      {card.closingDay ? ` · Cierre día ${card.closingDay}` : ''}
                     </p>
                   </div>
                   <div
@@ -138,6 +346,7 @@ export const ControlTab: React.FC<ControlTabProps> = ({
           })}
 
           <button
+            type="button"
             onClick={() => onOpenCardModal(null)}
             className="border-2 border-dashed border-slate-200 rounded-2xl p-8 flex flex-col items-center justify-center text-slate-400 hover:text-indigo-500 hover:border-indigo-200 transition-all group min-h-[160px]"
           >
@@ -151,20 +360,20 @@ export const ControlTab: React.FC<ControlTabProps> = ({
         <CardWrapper title="Próximos Vencimientos Críticos">
           <div className="space-y-3">
             {sortedCards.map((card) => {
-              const isEmergency = isAfter(
-                addDays(new Date(), 5),
-                parseISO(card.dueDate || '2099-01-01')
-              );
               if (card.currentBalance === 0) return null;
+              const due = nextDueDate(card, today);
+              const daysUntil = due ? differenceInCalendarDays(due, today) : 999;
+              const isEmergency = daysUntil <= 5;
 
               return (
                 <div
                   key={card.id}
+                  onClick={() => onOpenCardModal(card)}
                   className={cn(
-                    'flex items-center gap-4 p-4 rounded-2xl border transition-all',
+                    'flex items-center gap-4 p-4 rounded-2xl border transition-all cursor-pointer',
                     isEmergency
                       ? 'bg-rose-500/5 border-rose-500/20 shadow-2xl shadow-rose-500/5'
-                      : 'bg-white/[0.02] border-white/5 opacity-50'
+                      : 'bg-white/[0.02] border-white/5 opacity-50 hover:opacity-80'
                   )}
                 >
                   <Calendar className={isEmergency ? 'text-rose-400' : 'text-slate-600'} size={20} />
@@ -183,7 +392,7 @@ export const ControlTab: React.FC<ControlTabProps> = ({
                         isEmergency ? 'text-rose-400' : 'text-slate-600'
                       )}
                     >
-                      Vence el {card.dueDate ? format(parseISO(card.dueDate), 'dd/MM') : 'N/A'}
+                      {due ? `Vence el ${format(due, 'dd/MM')}` : 'Sin fecha'}
                     </p>
                   </div>
                   <div className="text-right">

@@ -11,7 +11,7 @@ export interface Account {
   id: string;
   name: string;
   balance: number;
-  type: 'bank' | 'savings' | 'wallet';
+  type: 'bank' | 'savings' | 'wallet' | 'cash';
   ownerId: string;
 }
 
@@ -26,6 +26,7 @@ export interface Transaction {
   amount: number;
   description: string;
   category: string;
+  merchant?: string;
   accountId: string;
   date: string;
   type: 'income' | 'expense';
@@ -42,6 +43,7 @@ export interface PendingTransaction {
   rawText: string;
   detectedCategory: string;
   detectedAccount: string;
+  merchant?: string;
   date: string;
   ownerId: string;
   status: 'pending' | 'confirmed' | 'rejected';
@@ -54,8 +56,22 @@ export interface Card {
   id: string;
   name: string;
   dueDate: string;
+  closingDay?: number;
+  dueDay?: number;
   limit: number;
   currentBalance: number;
+  ownerId: string;
+}
+
+export interface RecurringPayment {
+  id: string;
+  name: string;
+  amount: number;
+  dueDay: number; // 1-31
+  category: string;
+  accountId?: string;
+  isActive: boolean;
+  lastPaidMonth?: string; // yyyy-MM
   ownerId: string;
 }
 
@@ -80,6 +96,13 @@ export interface Benefit {
   isActive: boolean;
 }
 
+export interface Budget {
+  id: string;
+  category: string;
+  monthlyLimit: number;
+  ownerId: string;
+}
+
 export interface ActiveWarranty extends WarrantyInfo {
   item: string;
   transactionId: string;
@@ -88,6 +111,7 @@ export interface ActiveWarranty extends WarrantyInfo {
 
 export type ActiveTab =
   | 'dashboard'
+  | 'supermarket'
   | 'radar'
   | 'strategy'
   | 'control'
@@ -101,6 +125,8 @@ export type ModalState =
   | { type: 'envelope'; item: Envelope | null }
   | { type: 'transaction'; item: Transaction | null }
   | { type: 'benefit'; item: Benefit | null }
+  | { type: 'recurring'; item: RecurringPayment | null }
+  | { type: 'budget'; item: Budget | null }
   | null;
 
 export interface ToastMessage {
@@ -117,4 +143,11 @@ export interface ConfirmDialogState {
   onConfirm: () => Promise<void> | void;
 }
 
-export type DeletableCollection = 'accounts' | 'cards' | 'envelopes' | 'transactions' | 'benefits';
+export type DeletableCollection =
+  | 'accounts'
+  | 'cards'
+  | 'envelopes'
+  | 'transactions'
+  | 'benefits'
+  | 'recurring_payments'
+  | 'budgets';
