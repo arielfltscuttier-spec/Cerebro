@@ -1,0 +1,5 @@
+{
+  "name": "Mapa Maestro: Cerebro Conectado",
+  "description": "Tu centro de control financiero con sincronización en tiempo real de SMS, apps bancarias y Gmail.",
+  "requestFramePermissions": ["camera"]
+}

@@ -1,0 +1,40 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Outfit", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Outfit", sans-serif;
+}
+
+@layer base {
+  body {
+    @apply font-sans bg-slate-950 text-slate-200 antialiased;
+  }
+}
+
+@theme {
+  --color-glass: rgba(15, 23, 42, 0.7);
+  --color-glass-border: rgba(255, 255, 255, 0.08);
+}
+
+@layer utilities {
+  .glow-line {
+    filter: drop-shadow(0 0 8px rgba(99, 102, 241, 0.8));
+  }
+}
+
+.prose h1, .prose h2, .prose h3, .prose h4 {
+  @apply font-display font-bold text-slate-900;
+}
+
+.prose p {
+  @apply text-slate-600 leading-relaxed;
+}
+
+.prose ul {
+  @apply list-disc pl-5 space-y-2;
+}
+
+.prose li {
+  @apply text-slate-600;
+}

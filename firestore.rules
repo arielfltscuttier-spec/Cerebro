@@ -1,0 +1,176 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn(); }
+    function isOwner(ownerId) { return isSignedIn() && request.auth.uid == ownerId; }
+    function isValidId(id) { return id is string && id.size() <= 128; }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    // --- Validation Blueprints ---
+
+    function isValidAccount(data) {
+      return data.keys().hasAll(['name', 'balance', 'type', 'ownerId']) 
+          && data.keys().size() == 4
+          && data.name is string && data.name.size() <= 100
+          && data.balance is number
+          && data.type in ['bank', 'savings', 'wallet']
+          && data.ownerId == request.auth.uid;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['amount', 'description', 'category', 'date', 'type', 'accountId', 'ownerId', 'tags'])
+          && data.keys().size() == 8
+          && data.amount is number
+          && data.description is string && data.description.size() <= 200
+          && data.category is string
+          && data.date is string && data.date.size() <= 32
+          && data.type in ['income', 'expense']
+          && data.accountId is string
+          && data.ownerId == request.auth.uid
+          && data.tags is list && data.tags.size() <= 10
+          && exists(/databases/$(database)/documents/accounts/$(data.accountId));
+    }
+
+    function isValidPendingTransaction(data) {
+      return data.keys().hasAll(['amount', 'rawText', 'detectedCategory', 'detectedAccount', 'date', 'ownerId', 'status'])
+          && data.keys().size() >= 7 && data.keys().size() <= 8
+          && data.amount is number
+          && data.rawText is string && data.rawText.size() <= 1000
+          && data.detectedCategory is string
+          && data.detectedAccount is string
+          && data.date is string
+          && data.ownerId == request.auth.uid
+          && data.status in ['pending', 'confirmed', 'rejected']
+          && (!('source' in data) || data.source in ['webhook', 'email', 'Manual']);
+    }
+
+    function isValidCard(data) {
+      return data.keys().hasAll(['name', 'dueDate', 'limit', 'currentBalance', 'ownerId'])
+          && data.keys().size() == 5
+          && data.name is string && data.name.size() <= 100
+          && data.dueDate is string
+          && data.limit is number
+          && data.currentBalance is number
+          && data.ownerId == request.auth.uid;
+    }
+
+    function isValidEnvelope(data) {
+      return data.keys().hasAll(['name', 'targetAmount', 'currentAmount', 'category', 'ownerId'])
+          && data.keys().size() == 5
+          && data.name is string && data.name.size() <= 100
+          && data.targetAmount is number
+          && data.currentAmount is number
+          && data.category is string
+          && data.ownerId == request.auth.uid;
+    }
+
+    function isValidBenefit(data) {
+      return data.keys().hasAll(['title', 'bank', 'description', 'discount', 'days', 'category', 'ownerId', 'isActive'])
+          && data.keys().size() == 8
+          && data.title is string && data.title.size() <= 200
+          && data.bank is string
+          && data.description is string && data.description.size() <= 500
+          && data.discount is number
+          && data.days is list && data.days.size() <= 7
+          && (data.days.size() == 0 || data.days[0] is string)
+          && data.category is string
+          && data.ownerId == request.auth.uid
+          && data.isActive is bool;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'currency'])
+          && data.keys().size() >= 4 && data.keys().size() <= 7
+          && data.uid == request.auth.uid
+          && data.displayName is string
+          && data.currency is string;
+    }
+
+    // --- Collection Routes ---
+
+    match /users/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /accounts/{accId} {
+      allow get: if isValidId(accId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(accId) && isValidAccount(incoming());
+      allow update: if isVerified() && isValidId(accId) && isOwner(existing().ownerId) 
+                    && (
+                      isValidAccount(incoming()) 
+                      && incoming().ownerId == existing().ownerId
+                      && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'balance', 'type'])
+                    );
+      allow delete: if isValidId(accId) && isOwner(existing().ownerId);
+    }
+
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(txId) && isValidTransaction(incoming());
+      allow update: if isVerified() && isValidId(txId) && isOwner(existing().ownerId)
+                    && (
+                      incoming().ownerId == existing().ownerId
+                      && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'category', 'tags'])
+                    );
+      allow delete: if isValidId(txId) && isOwner(existing().ownerId);
+    }
+
+    match /pending_transactions/{ptxId} {
+      allow get: if isValidId(ptxId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(ptxId) && isValidPendingTransaction(incoming());
+      allow update: if isVerified() && isValidId(ptxId) && isOwner(existing().ownerId)
+                    && (
+                      incoming().ownerId == existing().ownerId
+                      && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+                    );
+      allow delete: if isValidId(ptxId) && isOwner(existing().ownerId);
+    }
+
+    match /cards/{cId} {
+      allow get: if isValidId(cId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(cId) && isValidCard(incoming());
+      allow update: if isVerified() && isValidId(cId) && isOwner(existing().ownerId)
+                    && (
+                      incoming().ownerId == existing().ownerId
+                      && isValidCard(incoming())
+                    );
+      allow delete: if isValidId(cId) && isOwner(existing().ownerId);
+    }
+
+    match /envelopes/{eId} {
+      allow get: if isValidId(eId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(eId) && isValidEnvelope(incoming());
+      allow update: if isVerified() && isValidId(eId) && isOwner(existing().ownerId)
+                    && (
+                      incoming().ownerId == existing().ownerId
+                      && isValidEnvelope(incoming())
+                    );
+      allow delete: if isValidId(eId) && isOwner(existing().ownerId);
+    }
+
+    match /benefits/{bId} {
+      allow get: if isValidId(bId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(bId) && isValidBenefit(incoming());
+      allow update: if isVerified() && isValidId(bId) && isOwner(existing().ownerId)
+                    && (
+                      incoming().ownerId == existing().ownerId
+                      && isValidBenefit(incoming())
+                    );
+      allow delete: if isValidId(bId) && isOwner(existing().ownerId);
+    }
+  }
+}

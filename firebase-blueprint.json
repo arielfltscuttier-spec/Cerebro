@@ -1,0 +1,132 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "User settings and profile information.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "currency": { "type": "string", "default": "Gs" },
+        "radarToken": { "type": "string" },
+        "gmailConnected": { "type": "boolean" }
+      },
+      "required": ["uid", "email"]
+    },
+    "Account": {
+      "title": "Bank Account",
+      "description": "Financial accounts like BNF, UENO, etc.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "balance": { "type": "number" },
+        "type": { "type": "string", "enum": ["bank", "savings", "wallet"] },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["name", "balance", "ownerId"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "A confirmed financial movement.",
+      "type": "object",
+      "properties": {
+        "amount": { "type": "number" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "accountId": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["amount", "accountId", "date", "type", "ownerId"]
+    },
+    "PendingTransaction": {
+      "title": "Pending Transaction",
+      "description": "A transaction detected by the radar awaiting confirmation.",
+      "type": "object",
+      "properties": {
+        "amount": { "type": "number" },
+        "rawText": { "type": "string" },
+        "detectedCategory": { "type": "string" },
+        "detectedAccount": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "ownerId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "rejected"] }
+      },
+      "required": ["amount", "ownerId", "status"]
+    },
+    "Card": {
+      "title": "Credit Card",
+      "description": "Credit card details and due dates.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "limit": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["name", "dueDate", "ownerId"]
+    },
+    "Envelope": {
+      "title": "Digital Envelope",
+      "description": "Earmarked funds for specific future liabilities.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "targetAmount": { "type": "number" },
+        "currentAmount": { "type": "number" },
+        "category": { "type": "string" },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["name", "targetAmount", "currentAmount", "ownerId"]
+    },
+    "Benefit": {
+      "title": "Card Benefit",
+      "description": "Promotions and discounts associated with cards or banks.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "bank": { "type": "string" },
+        "description": { "type": "string" },
+        "discount": { "type": "number" },
+        "days": { "type": "array", "items": { "type": "string" } },
+        "category": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["title", "ownerId"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile data."
+    },
+    "/accounts/{accountId}": {
+      "schema": "Account",
+      "description": "User bank accounts."
+    },
+    "/transactions/{transactionId}": {
+      "schema": "Transaction",
+      "description": "Confirmed transactions."
+    },
+    "/pending_transactions/{pendingId}": {
+      "schema": "PendingTransaction",
+      "description": "Transactions awaiting validation."
+    },
+    "/cards/{cardId}": {
+      "schema": "Card",
+      "description": "Credit card tracking."
+    },
+    "/envelopes/{envelopeId}": {
+      "schema": "Envelope",
+      "description": "Digital envelopes for fund shielding."
+    },
+    "/benefits/{benefitId}": {
+      "schema": "Benefit",
+      "description": "Card and bank promotions."
+    }
+  }
+}
