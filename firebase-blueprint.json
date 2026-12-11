@@ -256,6 +256,19 @@
         "ownerId": { "type": "string" }
       },
       "required": ["source", "text", "receivedAt", "status", "ownerId"]
+    },
+    "Photo": {
+      "title": "Compressed Photo",
+      "description": "Compressed JPEG photo stored as base64 in Firestore for receipts and personal documents.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["receipt", "document_front", "document_back"] },
+        "mimeType": { "type": "string", "enum": ["image/jpeg"] },
+        "data": { "type": "string", "minLength": 1, "maxLength": 750000 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["ownerId", "kind", "mimeType", "data", "createdAt"]
     }
   },
   "firestore": {
@@ -322,6 +335,10 @@
     "/inbound_messages/{messageId}": {
       "schema": "InboundMessage",
       "description": "Inbound SMS, app notification, email, or manual messages logged by the Radar."
+    },
+    "/photos/{photoId}": {
+      "schema": "Photo",
+      "description": "Compressed JPEG base64 photos for receipts and personal documents."
     }
   }
 }

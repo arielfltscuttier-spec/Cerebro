@@ -10,12 +10,13 @@ import {
 } from 'lucide-react';
 import type { BarcodeFormat, DocumentType, WalletDocument } from '../../types';
 import type { WalletDocumentPayload } from '../../lib/services';
+import { getPhotoObjectUrl } from '../../lib/services';
+import { extractPhotoId, isHttpUrl } from '../../lib/photos';
 import {
   BARCODE_FORMAT_LABELS,
   detectBarcodeFromImage,
   DOCUMENT_TYPE_LABELS,
   DOCUMENT_TYPES,
-  fetchPrivateDocumentObjectUrl,
   SUPPORTED_BARCODE_FORMATS,
 } from '../../lib/wallet';
 import { Button } from '../ui/Button';
@@ -100,7 +101,7 @@ export const DocumentModal: React.FC<DocumentModalProps> = ({
     }
   }, [isOpen, editingItem]);
 
-  // Manage front preview ObjectURL (local file or Storage private blob) with guaranteed revoke
+  // Manage front preview ObjectURL (local file or Firestore photo blob) with guaranteed revoke
   useEffect(() => {
     if (!isOpen) {
       setFrontPreviewUrl(null);
@@ -114,19 +115,26 @@ export const DocumentModal: React.FC<DocumentModalProps> = ({
       createdUrl = URL.createObjectURL(frontFile);
       setFrontPreviewUrl(createdUrl);
     } else if (editingItem?.frontPath) {
-      setFrontPreviewUrl(null);
-      fetchPrivateDocumentObjectUrl(editingItem.frontPath)
-        .then((url) => {
-          if (cancelled) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          createdUrl = url;
-          setFrontPreviewUrl(url);
-        })
-        .catch(() => {
-          if (!cancelled) setFrontPreviewUrl(null);
-        });
+      const photoId = extractPhotoId(editingItem.frontPath);
+      if (photoId) {
+        setFrontPreviewUrl(null);
+        getPhotoObjectUrl(photoId)
+          .then((url) => {
+            if (cancelled) {
+              URL.revokeObjectURL(url);
+              return;
+            }
+            createdUrl = url;
+            setFrontPreviewUrl(url);
+          })
+          .catch(() => {
+            if (!cancelled) setFrontPreviewUrl(null);
+          });
+      } else if (isHttpUrl(editingItem.frontPath)) {
+        setFrontPreviewUrl(editingItem.frontPath);
+      } else {
+        setFrontPreviewUrl(null);
+      }
     } else {
       setFrontPreviewUrl(null);
     }
@@ -151,19 +159,26 @@ export const DocumentModal: React.FC<DocumentModalProps> = ({
       createdUrl = URL.createObjectURL(backFile);
       setBackPreviewUrl(createdUrl);
     } else if (!removeBackPhoto && editingItem?.backPath) {
-      setBackPreviewUrl(null);
-      fetchPrivateDocumentObjectUrl(editingItem.backPath)
-        .then((url) => {
-          if (cancelled) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          createdUrl = url;
-          setBackPreviewUrl(url);
-        })
-        .catch(() => {
-          if (!cancelled) setBackPreviewUrl(null);
-        });
+      const photoId = extractPhotoId(editingItem.backPath);
+      if (photoId) {
+        setBackPreviewUrl(null);
+        getPhotoObjectUrl(photoId)
+          .then((url) => {
+            if (cancelled) {
+              URL.revokeObjectURL(url);
+              return;
+            }
+            createdUrl = url;
+            setBackPreviewUrl(url);
+          })
+          .catch(() => {
+            if (!cancelled) setBackPreviewUrl(null);
+          });
+      } else if (isHttpUrl(editingItem.backPath)) {
+        setBackPreviewUrl(editingItem.backPath);
+      } else {
+        setBackPreviewUrl(null);
+      }
     } else {
       setBackPreviewUrl(null);
     }

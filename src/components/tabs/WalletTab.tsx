@@ -22,9 +22,10 @@ import type { UserProfile, WalletDocument } from '../../types';
 import {
   BARCODE_FORMAT_LABELS,
   DOCUMENT_TYPE_LABELS,
-  fetchPrivateDocumentObjectUrl,
   resolveWalletShortcuts,
 } from '../../lib/wallet';
+import { extractPhotoId, isHttpUrl } from '../../lib/photos';
+import { getPhotoObjectUrl } from '../../lib/services';
 import { cn } from '../../lib/format';
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
@@ -53,18 +54,25 @@ const PrivateDocumentThumbnail: React.FC<{
     setObjectUrl(null);
     setFailed(false);
 
-    fetchPrivateDocumentObjectUrl(storagePath)
-      .then((url) => {
-        if (cancelled) {
-          URL.revokeObjectURL(url);
-          return;
-        }
-        createdUrl = url;
-        setObjectUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
+    const photoId = extractPhotoId(storagePath);
+    if (photoId) {
+      getPhotoObjectUrl(photoId)
+        .then((url) => {
+          if (cancelled) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          createdUrl = url;
+          setObjectUrl(url);
+        })
+        .catch(() => {
+          if (!cancelled) setFailed(true);
+        });
+    } else if (isHttpUrl(storagePath)) {
+      setObjectUrl(storagePath);
+    } else {
+      setFailed(true);
+    }
 
     return () => {
       cancelled = true;

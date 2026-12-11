@@ -19,12 +19,17 @@ import {
   type QueryConstraint,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User } from 'firebase/auth';
 import { addMonths, format, setDate } from 'date-fns';
-import { db, storage } from './firebase';
+import { db } from './firebase';
 import { convertAmount, DEFAULT_FX_RATES, normalizeCurrency } from './format';
-import { compressDocumentPhoto, isSafeShortcutUrl, SUPPORTED_BARCODE_FORMATS } from './wallet';
+import {
+  base64ToBlob,
+  compressPhotoToBase64,
+  extractPhotoId,
+  toPhotoRef,
+} from './photos';
+import { isSafeShortcutUrl, SUPPORTED_BARCODE_FORMATS } from './wallet';
 import type {
   Account,
   Asset,
@@ -40,9 +45,12 @@ import type {
   DocumentType,
   Envelope,
   FxRates,
+  GroceryReceipt,
   GroceryReceiptItem,
   NetWorthSnapshot,
   PendingTransaction,
+  PhotoDocument,
+  PhotoKind,
   RecurringPayment,
   SavingsGoal,
   Transaction,
@@ -224,15 +232,63 @@ export interface WalletDocumentPayload {
   removeBackPhoto?: boolean;
 }
 
-async function deleteStoragePathIfExists(storagePath: string): Promise<void> {
-  if (!storagePath) return;
+export async function savePhoto(
+  uid: string,
+  file: File | Blob,
+  kind: PhotoKind
+): Promise<string> {
+  let data: string;
   try {
-    await deleteObject(ref(storage, storagePath));
+    data = await compressPhotoToBase64(file);
   } catch (err) {
-    const code = (err as { code?: string } | null)?.code || '';
-    if (code !== 'storage/object-not-found') {
-      throw err;
-    }
+    throw new ServiceValidationError(
+      err instanceof Error && err.message ? err.message : 'La foto es demasiado grande'
+    );
+  }
+  const photoRef = doc(collection(db, 'photos'));
+  await setDoc(photoRef, {
+    ownerId: uid,
+    kind,
+    mimeType: 'image/jpeg',
+    data,
+    createdAt: new Date().toISOString(),
+  });
+  return photoRef.id;
+}
+
+export async function getPhotoObjectUrl(photoIdOrRef: string): Promise<string> {
+  const cleanId = extractPhotoId(photoIdOrRef) ?? photoIdOrRef.trim();
+  if (!cleanId || !/^[A-Za-z0-9]{1,128}$/.test(cleanId)) {
+    throw new Error('Identificador de foto inválido.');
+  }
+  const snap = await getDoc(doc(db, 'photos', cleanId));
+  if (!snap.exists()) {
+    throw new Error('La foto solicitada no existe.');
+  }
+  const photo = snap.data() as Partial<PhotoDocument>;
+  if (typeof photo.data !== 'string' || !photo.data) {
+    throw new Error('La foto no contiene datos de imagen válidos.');
+  }
+  const blob = base64ToBlob(photo.data, photo.mimeType || 'image/jpeg');
+  return URL.createObjectURL(blob);
+}
+
+export async function deletePhoto(photoIdOrRef: string): Promise<void> {
+  const cleanId = extractPhotoId(photoIdOrRef) ?? photoIdOrRef.trim();
+  if (!cleanId || !/^[A-Za-z0-9]{1,128}$/.test(cleanId)) return;
+  const photoRef = doc(db, 'photos', cleanId);
+  const snap = await getDoc(photoRef);
+  if (!snap.exists()) return;
+  await deleteDoc(photoRef);
+}
+
+async function deletePhotoRefIfPresent(photoRef?: string | null): Promise<void> {
+  const photoId = extractPhotoId(photoRef);
+  if (!photoId) return;
+  try {
+    await deletePhoto(photoId);
+  } catch (err) {
+    console.warn('Could not delete photo document:', photoId, err);
   }
 }
 
@@ -258,94 +314,113 @@ export async function saveWalletDocument(
     : doc(collection(db, 'documents'));
   const docId = docRef.id;
 
-  let frontPath = existingItem?.frontPath || '';
-  if (payload.frontFile) {
-    const compressedFront = await compressDocumentPhoto(payload.frontFile, 1600, 0.85);
-    frontPath = `documents/${uid}/${docId}/front.jpg`;
-    await uploadBytes(ref(storage, frontPath), compressedFront, {
-      contentType: 'image/jpeg',
-    });
-  }
+  const newlyCreatedPhotoIds: string[] = [];
+  const oldPhotoRefsToDelete: string[] = [];
 
-  let backPath = existingItem?.backPath || '';
-  if (payload.backFile) {
-    const compressedBack = await compressDocumentPhoto(payload.backFile, 1600, 0.85);
-    backPath = `documents/${uid}/${docId}/back.jpg`;
-    await uploadBytes(ref(storage, backPath), compressedBack, {
-      contentType: 'image/jpeg',
-    });
-  } else if (payload.removeBackPhoto && existingItem?.backPath) {
-    await deleteStoragePathIfExists(existingItem.backPath);
-    backPath = '';
-  }
-
-  const data: Record<string, unknown> = {
-    type: payload.type,
-    title,
-    holderName,
-    frontPath,
-    isFavorite: Boolean(payload.isFavorite),
-    ownerId: uid,
-  };
-
-  const cleanDocNumber = payload.documentNumber?.trim().slice(0, 100) || '';
-  if (cleanDocNumber) {
-    data.documentNumber = cleanDocNumber;
-  } else if (existingItem?.documentNumber) {
-    data.documentNumber = deleteField();
-  }
-
-  const cleanExpiry = payload.expiryDate?.trim() || '';
-  if (cleanExpiry) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanExpiry)) {
-      throw new ServiceValidationError('La fecha de vencimiento debe tener el formato AAAA-MM-DD.');
+  try {
+    let frontPath = existingItem?.frontPath || '';
+    if (payload.frontFile) {
+      const frontPhotoId = await savePhoto(uid, payload.frontFile, 'document_front');
+      newlyCreatedPhotoIds.push(frontPhotoId);
+      frontPath = toPhotoRef(frontPhotoId);
+      if (existingItem?.frontPath) {
+        oldPhotoRefsToDelete.push(existingItem.frontPath);
+      }
     }
-    data.expiryDate = cleanExpiry;
-  } else if (existingItem?.expiryDate) {
-    data.expiryDate = deleteField();
-  }
 
-  if (backPath) {
-    data.backPath = backPath;
-  } else if (existingItem?.backPath) {
-    data.backPath = deleteField();
-  }
+    let backPath = existingItem?.backPath || '';
+    if (payload.backFile) {
+      const backPhotoId = await savePhoto(uid, payload.backFile, 'document_back');
+      newlyCreatedPhotoIds.push(backPhotoId);
+      backPath = toPhotoRef(backPhotoId);
+      if (existingItem?.backPath) {
+        oldPhotoRefsToDelete.push(existingItem.backPath);
+      }
+    } else if (payload.removeBackPhoto && existingItem?.backPath) {
+      oldPhotoRefsToDelete.push(existingItem.backPath);
+      backPath = '';
+    }
 
-  const cleanBarcodeValue = payload.barcodeValue?.trim().slice(0, 200) || '';
-  if (cleanBarcodeValue) {
-    data.barcodeValue = cleanBarcodeValue;
-    const fmt =
-      payload.barcodeFormat && SUPPORTED_BARCODE_FORMATS.includes(payload.barcodeFormat)
-        ? payload.barcodeFormat
-        : 'code_128';
-    data.barcodeFormat = fmt;
-  } else {
-    if (existingItem?.barcodeValue) data.barcodeValue = deleteField();
-    if (existingItem?.barcodeFormat) data.barcodeFormat = deleteField();
-  }
+    const data: Record<string, unknown> = {
+      type: payload.type,
+      title,
+      holderName,
+      frontPath,
+      isFavorite: Boolean(payload.isFavorite),
+      ownerId: uid,
+    };
 
-  const cleanNotes = payload.notes?.trim().slice(0, 500) || '';
-  if (cleanNotes) {
-    data.notes = cleanNotes;
-  } else if (existingItem?.notes) {
-    data.notes = deleteField();
-  }
+    const cleanDocNumber = payload.documentNumber?.trim().slice(0, 100) || '';
+    if (cleanDocNumber) {
+      data.documentNumber = cleanDocNumber;
+    } else if (existingItem?.documentNumber) {
+      data.documentNumber = deleteField();
+    }
 
-  if (existingItem) {
-    await updateDoc(docRef, data);
-  } else {
-    await setDoc(docRef, data);
-  }
+    const cleanExpiry = payload.expiryDate?.trim() || '';
+    if (cleanExpiry) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanExpiry)) {
+        throw new ServiceValidationError(
+          'La fecha de vencimiento debe tener el formato AAAA-MM-DD.'
+        );
+      }
+      data.expiryDate = cleanExpiry;
+    } else if (existingItem?.expiryDate) {
+      data.expiryDate = deleteField();
+    }
 
-  return docId;
+    if (backPath) {
+      data.backPath = backPath;
+    } else if (existingItem?.backPath) {
+      data.backPath = deleteField();
+    }
+
+    const cleanBarcodeValue = payload.barcodeValue?.trim().slice(0, 200) || '';
+    if (cleanBarcodeValue) {
+      data.barcodeValue = cleanBarcodeValue;
+      const fmt =
+        payload.barcodeFormat && SUPPORTED_BARCODE_FORMATS.includes(payload.barcodeFormat)
+          ? payload.barcodeFormat
+          : 'code_128';
+      data.barcodeFormat = fmt;
+    } else {
+      if (existingItem?.barcodeValue) data.barcodeValue = deleteField();
+      if (existingItem?.barcodeFormat) data.barcodeFormat = deleteField();
+    }
+
+    const cleanNotes = payload.notes?.trim().slice(0, 500) || '';
+    if (cleanNotes) {
+      data.notes = cleanNotes;
+    } else if (existingItem?.notes) {
+      data.notes = deleteField();
+    }
+
+    if (existingItem) {
+      await updateDoc(docRef, data);
+    } else {
+      await setDoc(docRef, data);
+    }
+
+    if (oldPhotoRefsToDelete.length > 0) {
+      await Promise.all(oldPhotoRefsToDelete.map((refPath) => deletePhotoRefIfPresent(refPath)));
+    }
+
+    return docId;
+  } catch (err) {
+    if (newlyCreatedPhotoIds.length > 0) {
+      await Promise.all(
+        newlyCreatedPhotoIds.map((photoId) => deletePhoto(photoId).catch(() => {}))
+      );
+    }
+    throw err;
+  }
 }
 
 export async function deleteWalletDocument(documentItem: WalletDocument): Promise<void> {
-  const pathsToDelete = [documentItem.frontPath, documentItem.backPath].filter(
-    (p): p is string => Boolean(p && p.startsWith('documents/'))
-  );
-
-  await Promise.all(pathsToDelete.map((p) => deleteStoragePathIfExists(p)));
+  await Promise.all([
+    deletePhotoRefIfPresent(documentItem.frontPath),
+    deletePhotoRefIfPresent(documentItem.backPath),
+  ]);
   await deleteDoc(doc(db, 'documents', documentItem.id));
 }
 
@@ -1039,10 +1114,8 @@ export async function recordDebtPayment(
 }
 
 export async function uploadReceiptImage(uid: string, file: File): Promise<string> {
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
-  const receiptRef = ref(storage, `receipts/${uid}/${Date.now()}-${safeName}`);
-  await uploadBytes(receiptRef, file, { contentType: file.type });
-  return getDownloadURL(receiptRef);
+  const photoId = await savePhoto(uid, file, 'receipt');
+  return toPhotoRef(photoId);
 }
 
 export interface SaveGroceryReceiptPayload {
@@ -1405,6 +1478,21 @@ export async function deleteRecord(
 
     batch.delete(doc(db, 'transactions', id));
     await batch.commit();
+    if (tx.receiptUrl) {
+      await deletePhotoRefIfPresent(tx.receiptUrl);
+    }
+    return;
+  }
+
+  if (collectionName === 'grocery_receipts') {
+    const receiptSnap = await getDoc(doc(db, 'grocery_receipts', id));
+    if (receiptSnap.exists()) {
+      const data = receiptSnap.data() as Partial<GroceryReceipt>;
+      if (data.receiptUrl) {
+        await deletePhotoRefIfPresent(data.receiptUrl);
+      }
+    }
+    await deleteDoc(doc(db, 'grocery_receipts', id));
     return;
   }
 
@@ -1412,10 +1500,10 @@ export async function deleteRecord(
     const docSnap = await getDoc(doc(db, 'documents', id));
     if (docSnap.exists()) {
       const data = docSnap.data() as Partial<WalletDocument>;
-      const paths = [data.frontPath, data.backPath].filter(
-        (p): p is string => Boolean(p && p.startsWith('documents/'))
-      );
-      await Promise.all(paths.map((p) => deleteStoragePathIfExists(p)));
+      await Promise.all([
+        deletePhotoRefIfPresent(data.frontPath),
+        deletePhotoRefIfPresent(data.backPath),
+      ]);
     }
     await deleteDoc(doc(db, 'documents', id));
     return;

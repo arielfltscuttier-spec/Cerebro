@@ -2,10 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Calendar, Edit3, Loader2, QrCode, Star, X } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import type { WalletDocument } from '../../types';
-import {
-  DOCUMENT_TYPE_LABELS,
-  fetchPrivateDocumentObjectUrl,
-} from '../../lib/wallet';
+import { DOCUMENT_TYPE_LABELS } from '../../lib/wallet';
+import { extractPhotoId, isHttpUrl } from '../../lib/photos';
+import { getPhotoObjectUrl } from '../../lib/services';
 import { cn } from '../../lib/format';
 import { Button } from '../ui/Button';
 
@@ -42,31 +41,50 @@ export const DocumentPhotoViewerModal: React.FC<DocumentPhotoViewerModalProps> =
     setFrontUrl(null);
     setBackUrl(null);
 
+    const resolveDocPhoto = async (
+      path?: string
+    ): Promise<{ url: string; isObjectUrl: boolean } | null> => {
+      if (!path) return null;
+      const photoId = extractPhotoId(path);
+      if (photoId) {
+        const url = await getPhotoObjectUrl(photoId);
+        return { url, isObjectUrl: true };
+      }
+      if (isHttpUrl(path)) {
+        return { url: path, isObjectUrl: false };
+      }
+      throw new Error('Esta foto se guardó anteriormente y requiere volver a cargarla.');
+    };
+
     (async () => {
       try {
-        const frontPromise = fetchPrivateDocumentObjectUrl(documentItem.frontPath);
+        const frontPromise = resolveDocPhoto(documentItem.frontPath);
         const backPromise = documentItem.backPath
-          ? fetchPrivateDocumentObjectUrl(documentItem.backPath)
+          ? resolveDocPhoto(documentItem.backPath)
           : Promise.resolve(null);
 
         const [loadedFront, loadedBack] = await Promise.all([frontPromise, backPromise]);
-        if (loadedFront) createdUrls.push(loadedFront);
-        if (loadedBack) createdUrls.push(loadedBack);
+        if (loadedFront?.isObjectUrl) createdUrls.push(loadedFront.url);
+        if (loadedBack?.isObjectUrl) createdUrls.push(loadedBack.url);
 
         if (cancelled) {
           for (const url of createdUrls) URL.revokeObjectURL(url);
           return;
         }
 
-        setFrontUrl(loadedFront);
-        setBackUrl(loadedBack);
+        setFrontUrl(loadedFront?.url ?? null);
+        setBackUrl(loadedBack?.url ?? null);
       } catch (err) {
         if (!cancelled) {
           console.error(
             'Error loading document photos:',
             err instanceof Error ? err.message : String(err)
           );
-          setLoadError('No se pudo cargar la imagen del documento desde Storage.');
+          setLoadError(
+            err instanceof Error && err.message
+              ? err.message
+              : 'No se pudo cargar la imagen del documento.'
+          );
         }
       } finally {
         if (!cancelled) setIsLoading(false);

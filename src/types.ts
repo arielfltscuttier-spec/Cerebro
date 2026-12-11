@@ -273,6 +273,17 @@ export interface WalletDocument {
   ownerId: string;
 }
 
+export type PhotoKind = 'receipt' | 'document_front' | 'document_back';
+
+export interface PhotoDocument {
+  id: string;
+  ownerId: string;
+  kind: PhotoKind;
+  mimeType: 'image/jpeg';
+  data: string;
+  createdAt: string;
+}
+
 export type ActiveTab =
   | 'dashboard'
   | 'supermarket'

@@ -63,6 +63,7 @@ import {
   contributeToSavingsGoal,
   createManualPendingTransaction,
   createUserProfile,
+  deletePhoto,
   deleteRecord,
   discardInboundMessage,
   ensureCurrentMonthNetWorthSnapshot,
@@ -133,6 +134,7 @@ import type {
 import { Button } from './components/ui/Button';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { ConfirmModal } from './components/ui/ConfirmModal';
+import { MobileNav } from './components/ui/MobileNav';
 import { DashboardTab } from './components/tabs/DashboardTab';
 import { AccountModal } from './components/modals/AccountModal';
 import { AssetModal } from './components/modals/AssetModal';
@@ -1225,13 +1227,17 @@ export default function App() {
   ): Promise<string | null> => {
     if (!user) return 'Sesión no disponible.';
     let receiptUrl = payload.existingReceiptUrl;
+    let newlyUploadedReceiptRef: string | null = null;
 
     if (payload.receiptFile) {
       try {
         receiptUrl = await uploadReceiptImage(user.uid, payload.receiptFile);
+        newlyUploadedReceiptRef = receiptUrl;
       } catch (err) {
         console.error('Receipt upload failed:', err instanceof Error ? err.message : String(err));
-        return 'No se pudo subir la imagen del comprobante. Inténtalo nuevamente.';
+        return err instanceof Error && err.message
+          ? err.message
+          : 'No se pudo guardar la imagen del comprobante. Inténtalo nuevamente.';
       }
     }
 
@@ -1255,6 +1261,14 @@ export default function App() {
         cards,
         fxRates
       );
+      if (
+        newlyUploadedReceiptRef &&
+        editingItem?.receiptUrl &&
+        editingItem.receiptUrl !== newlyUploadedReceiptRef &&
+        editingItem.receiptUrl.startsWith('photo:')
+      ) {
+        deletePhoto(editingItem.receiptUrl).catch(() => {});
+      }
       if (editingItem) {
         setOlderTransactions((prev) =>
           prev.some((t) => t.id === editingItem.id)
@@ -1282,6 +1296,9 @@ export default function App() {
       showToast(editingItem ? 'Movimiento actualizado.' : 'Movimiento registrado.', 'success');
       return null;
     } catch (err) {
+      if (newlyUploadedReceiptRef) {
+        deletePhoto(newlyUploadedReceiptRef).catch(() => {});
+      }
       let msg = 'No se pudo guardar el movimiento.';
       handleFirestoreError(err, 'write', 'transactions', user, (m) => {
         msg = m;
@@ -2689,81 +2706,19 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Navigation Mobile (includes Control, Debts & Wallet) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900/40 backdrop-blur-2xl border-t border-white/5 px-1 sm:px-3 py-2.5 flex items-center justify-between z-50">
-        <NavIconButton
-          active={activeTab === 'dashboard'}
-          onClick={() => setActiveTab('dashboard')}
-          icon={LayoutDashboard}
-          label="Dashboard"
-        />
-        <NavIconButton
-          active={activeTab === 'radar'}
-          onClick={() => setActiveTab('radar')}
-          icon={Radar}
-          badge={pendingTransactions.length}
-          label="Radar"
-        />
-        <NavIconButton
-          active={activeTab === 'envelopes'}
-          onClick={() => setActiveTab('envelopes')}
-          icon={PiggyBank}
-          label="Sobres"
-        />
-        <NavIconButton
-          active={activeTab === 'debts'}
-          onClick={() => setActiveTab('debts')}
-          icon={HandCoins}
-          label="Deudas"
-        />
-        <NavIconButton
-          active={activeTab === 'wallet'}
-          onClick={() => setActiveTab('wallet')}
-          icon={Wallet}
-          badge={documentDueAlertsCount}
-          label="Billetera"
-        />
-        <div className="relative -top-6 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('strategy')}
-            aria-label="Estrategia IA"
-            className={cn(
-              'w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shadow-2xl transition-all active:scale-90',
-              activeTab === 'strategy'
-                ? 'bg-indigo-600 text-white shadow-indigo-500/40'
-                : 'bg-slate-900 text-slate-400 border border-white/10 backdrop-blur-xl'
-            )}
-          >
-            <BrainCircuit size={22} />
-          </button>
-        </div>
-        <NavIconButton
-          active={activeTab === 'ask'}
-          onClick={() => setActiveTab('ask')}
-          icon={MessageCircle}
-          label="Preguntar"
-        />
-        <NavIconButton
-          active={activeTab === 'history'}
-          onClick={() => setActiveTab('history')}
-          icon={TrendingUp}
-          label="Historial"
-        />
-        <NavIconButton
-          active={activeTab === 'control'}
-          onClick={() => setActiveTab('control')}
-          icon={Calendar}
-          badge={financialDueAlertsCount}
-          label="Control"
-        />
-        <NavIconButton
-          active={activeTab === 'settings'}
-          onClick={() => setActiveTab('settings')}
-          icon={Settings}
-          label="Ajustes"
-        />
-      </nav>
+      {/* Bottom Navigation & Drawer Mobile (< md) */}
+      <MobileNav
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onLogout={handleLogout}
+        pendingCount={pendingTransactions.length}
+        controlAlertsCount={financialDueAlertsCount}
+        walletAlertsCount={documentDueAlertsCount}
+        envelopesAlertsCount={budgetAlerts.length}
+        userDisplayName={user.displayName}
+        userEmail={user.email}
+        userPhotoURL={user.photoURL}
+      />
     </div>
   );
 }
@@ -2808,46 +2763,6 @@ const NavItem: React.FC<NavItemProps> = ({ active, onClick, icon: Icon, label, b
       <ChevronRight
         size={14}
         className={cn('opacity-0 transition-all', active ? 'opacity-30' : 'group-hover:opacity-20')}
-      />
-    )}
-  </button>
-);
-
-interface NavIconButtonProps {
-  active: boolean;
-  onClick: () => void;
-  icon: LucideIcon;
-  label: string;
-  badge?: number;
-}
-
-const NavIconButton: React.FC<NavIconButtonProps> = ({
-  active,
-  onClick,
-  icon: Icon,
-  label,
-  badge,
-}) => (
-  <button
-    type="button"
-    onClick={onClick}
-    aria-label={label}
-    title={label}
-    className={cn(
-      'relative p-1.5 sm:p-2.5 rounded-2xl transition-all active:scale-95',
-      active ? 'text-indigo-400' : 'text-slate-500 hover:text-slate-300'
-    )}
-  >
-    <Icon size={18} />
-    {badge ? (
-      <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-indigo-500 text-[9px] font-black text-white rounded-full flex items-center justify-center border border-slate-950">
-        {badge > 9 ? '9+' : badge}
-      </span>
-    ) : null}
-    {active && (
-      <motion.div
-        layoutId="active-nav-bg"
-        className="absolute inset-0 bg-indigo-500/10 -z-10 rounded-2xl"
       />
     )}
   </button>

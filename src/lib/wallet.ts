@@ -1,5 +1,3 @@
-import { getBlob, ref } from 'firebase/storage';
-import { storage } from './firebase';
 import type {
   BarcodeFormat,
   CustomWalletShortcut,
@@ -151,74 +149,6 @@ export function is2DBarcodeFormat(format: BarcodeFormat): boolean {
   return format === 'qr_code' || format === 'pdf417';
 }
 
-export function compressDocumentPhoto(
-  file: File,
-  maxDimension = 1600,
-  quality = 0.85
-): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-
-    img.onload = () => {
-      try {
-        const origW = img.naturalWidth || img.width;
-        const origH = img.naturalHeight || img.height;
-        if (!origW || !origH) {
-          URL.revokeObjectURL(objectUrl);
-          reject(new Error('No se pudieron leer las dimensiones de la imagen.'));
-          return;
-        }
-
-        const scale = Math.min(1, maxDimension / Math.max(origW, origH));
-        const targetW = Math.max(1, Math.round(origW * scale));
-        const targetH = Math.max(1, Math.round(origH * scale));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          URL.revokeObjectURL(objectUrl);
-          reject(new Error('No se pudo inicializar el lienzo para procesar la imagen.'));
-          return;
-        }
-
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, targetW, targetH);
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        URL.revokeObjectURL(objectUrl);
-
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              reject(new Error('No se pudo comprimir la foto en JPEG.'));
-              return;
-            }
-            if (blob.size > 5 * 1024 * 1024) {
-              reject(new Error('La imagen comprimida supera el límite de 5 MB.'));
-              return;
-            }
-            resolve(blob);
-          },
-          'image/jpeg',
-          quality
-        );
-      } catch (err) {
-        URL.revokeObjectURL(objectUrl);
-        reject(err instanceof Error ? err : new Error('Error procesando la imagen.'));
-      }
-    };
-
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('No se pudo cargar la imagen seleccionada.'));
-    };
-
-    img.src = objectUrl;
-  });
-}
-
 interface NativeBarcodeDetectionResult {
   rawValue?: string;
   format?: string;
@@ -357,9 +287,4 @@ function loadHtmlImage(src: string): Promise<HTMLImageElement> {
     img.onerror = () => reject(new Error('No se pudo cargar la imagen.'));
     img.src = src;
   });
-}
-
-export async function fetchPrivateDocumentObjectUrl(storagePath: string): Promise<string> {
-  const blob = await getBlob(ref(storage, storagePath));
-  return URL.createObjectURL(blob);
 }
