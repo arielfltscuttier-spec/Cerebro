@@ -12,6 +12,9 @@ interface HistoryTabProps {
   accounts: Account[];
   cards: Card[];
   fxRates: FxRates;
+  hasMoreTransactions?: boolean;
+  isLoadingMoreTransactions?: boolean;
+  onLoadMoreTransactions?: () => void;
   onOpenTransactionModal: (tx?: Transaction | null) => void;
   onViewReceipt: (url: string) => void;
 }
@@ -21,6 +24,9 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   accounts,
   cards,
   fxRates,
+  hasMoreTransactions = false,
+  isLoadingMoreTransactions = false,
+  onLoadMoreTransactions,
   onOpenTransactionModal,
   onViewReceipt,
 }) => {
@@ -190,6 +196,18 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
             <div className="text-center py-20 text-slate-400">Sin registros que mostrar.</div>
           )}
         </div>
+        {hasMoreTransactions && onLoadMoreTransactions && (
+          <div className="pt-6 mt-4 border-t border-white/5 flex justify-center">
+            <Button
+              variant="secondary"
+              onClick={onLoadMoreTransactions}
+              disabled={isLoadingMoreTransactions}
+              className="py-2 px-6 text-xs font-bold uppercase tracking-widest"
+            >
+              {isLoadingMoreTransactions ? 'Cargando...' : 'Cargar más'}
+            </Button>
+          </div>
+        )}
       </CardWrapper>
     </motion.div>
   );

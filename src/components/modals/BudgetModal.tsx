@@ -2,9 +2,12 @@ import React, { useEffect, useState } from 'react';
 import type { Budget } from '../../types';
 import type { BudgetPayload } from '../../lib/services';
 import { CATEGORIES } from '../../lib/categories';
+import { normalizeText } from '../../lib/alerts';
 import { parseStrictAmount } from '../../lib/format';
 import { Button } from '../ui/Button';
 import { Modal } from './Modal';
+
+const BUDGET_CATEGORIES = CATEGORIES.filter((cat) => normalizeText(cat) !== 'ahorro');
 
 interface BudgetModalProps {
   isOpen: boolean;
@@ -44,6 +47,10 @@ export const BudgetModal: React.FC<BudgetModalProps> = ({
 
     if (!category) {
       setFormError('Selecciona una categoría.');
+      return;
+    }
+    if (normalizeText(category) === 'ahorro') {
+      setFormError('La categoría "Ahorro" no se presupuesta como gasto.');
       return;
     }
     if (monthlyLimit === null) {
@@ -89,10 +96,14 @@ export const BudgetModal: React.FC<BudgetModalProps> = ({
           </label>
           <select
             name="category"
-            defaultValue={editingItem?.category ?? CATEGORIES[0]}
+            defaultValue={
+              editingItem?.category && normalizeText(editingItem.category) !== 'ahorro'
+                ? editingItem.category
+                : BUDGET_CATEGORIES[0]
+            }
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold appearance-none"
           >
-            {CATEGORIES.map((cat) => (
+            {BUDGET_CATEGORIES.map((cat) => (
               <option key={cat} value={cat} className="bg-slate-900 text-white">
                 {cat}
               </option>

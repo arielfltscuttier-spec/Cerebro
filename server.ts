@@ -357,26 +357,38 @@ async function buildUserFinanceChatSummary(uid: string): Promise<Record<string, 
     };
   });
 
-  const budgets = budgetsSnap.docs.map((d) => {
-    const data = d.data();
-    return {
-      category: String(data.category || ""),
-      monthlyLimitPYG: Number(data.monthlyLimit) || 0,
-    };
-  });
+  const isAhorroCategory = (cat: string) =>
+    cat
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim()
+      .toLowerCase() === "ahorro";
+
+  const budgets = budgetsSnap.docs
+    .map((d) => {
+      const data = d.data();
+      return {
+        category: String(data.category || ""),
+        monthlyLimitPYG: Number(data.monthlyLimit) || 0,
+      };
+    })
+    .filter((b) => !isAhorroCategory(b.category));
 
   const savingsGoals = goalsSnap.docs.map((d) => {
     const data = d.data();
     const currency = typeof data.currency === "string" ? data.currency : "PYG";
     const currentAmount = Number(data.currentAmount) || 0;
     const targetAmount = Number(data.targetAmount) || 0;
+    const fundedFromAccounts = Number(data.fundedFromAccounts) || 0;
     return {
       name: String(data.name || ""),
       currentAmount,
       targetAmount,
+      fundedFromAccounts,
       currency,
       currentAmountPYG: Math.round(toPygServer(currentAmount, currency, fxRates)),
       targetAmountPYG: Math.round(toPygServer(targetAmount, currency, fxRates)),
+      fundedFromAccountsPYG: Math.round(toPygServer(fundedFromAccounts, currency, fxRates)),
       targetDate: String(data.targetDate || ""),
     };
   });
@@ -446,6 +458,10 @@ async function buildUserFinanceChatSummary(uid: string): Promise<Record<string, 
     const absPYG = Math.abs(signedPYG);
     const category = String(tx.category || "Varios");
     const merchant = typeof tx.merchant === "string" ? tx.merchant.trim() : "";
+
+    if (!isIncome && isAhorroCategory(category)) {
+      continue;
+    }
 
     if (!totalsByMonth[monthKey]) {
       totalsByMonth[monthKey] = { incomePYG: 0, expensePYG: 0, netPYG: 0, count: 0 };

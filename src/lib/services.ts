@@ -8,21 +8,28 @@ import {
   getDocs,
   increment,
   limit,
+  orderBy,
   query,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User } from 'firebase/auth';
 import { addMonths, format, setDate } from 'date-fns';
 import { db, storage } from './firebase';
-import { normalizeCurrency } from './format';
+import { convertAmount, DEFAULT_FX_RATES, normalizeCurrency } from './format';
+import { compressDocumentPhoto, isSafeShortcutUrl, SUPPORTED_BARCODE_FORMATS } from './wallet';
 import type {
   Account,
   Asset,
   AssetType,
+  BarcodeFormat,
   Benefit,
   Budget,
   Card,
@@ -30,7 +37,9 @@ import type {
   Debt,
   DebtDirection,
   DeletableCollection,
+  DocumentType,
   Envelope,
+  FxRates,
   GroceryReceiptItem,
   NetWorthSnapshot,
   PendingTransaction,
@@ -38,8 +47,48 @@ import type {
   SavingsGoal,
   Transaction,
   UserProfile,
+  WalletDocument,
+  WalletShortcutsConfig,
   WarrantyInfo,
 } from '../types';
+
+const NET_WORTH_SNAPSHOT_STORAGE_PREFIX = 'cerebro_nw_snapshot_meta_';
+
+function resolveTargetCurrency(
+  targetId: string,
+  accounts: Account[],
+  cards: Card[]
+): CurrencyCode | null {
+  const acc = accounts.find((a) => a.id === targetId);
+  if (acc) return normalizeCurrency(acc.currency);
+  const card = cards.find((c) => c.id === targetId);
+  if (card) return normalizeCurrency(card.currency);
+  return null;
+}
+
+function computeSignedAccountAmount(
+  signedTxAmount: number,
+  txCurrency: CurrencyCode | undefined,
+  targetCurrency: CurrencyCode | null,
+  fxRates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES
+): { accountAmount: number; isConverted: boolean } {
+  const fromCur = normalizeCurrency(txCurrency);
+  const toCur = targetCurrency ?? fromCur;
+  if (fromCur === toCur) {
+    return { accountAmount: signedTxAmount, isConverted: false };
+  }
+  return {
+    accountAmount: convertAmount(signedTxAmount, fromCur, toCur, fxRates),
+    isConverted: true,
+  };
+}
+
+function getStoredAccountAmount(tx: Pick<Transaction, 'amount' | 'accountAmount'>): number {
+  if (typeof tx.accountAmount === 'number' && Number.isFinite(tx.accountAmount)) {
+    return tx.accountAmount;
+  }
+  return Number(tx.amount);
+}
 
 export interface FirestoreErrorInfo {
   error: string;
@@ -114,6 +163,190 @@ export async function regenerateUserRadarToken(uid: string): Promise<string> {
   const newToken = crypto.randomUUID();
   await setDoc(doc(db, 'users', uid), { radarToken: newToken }, { merge: true });
   return newToken;
+}
+
+export async function saveWalletShortcuts(
+  uid: string,
+  shortcuts: WalletShortcutsConfig
+): Promise<void> {
+  const cleanGoogleWallet = shortcuts.googleWalletUrl?.trim() || '';
+  const cleanPortalParaguay = shortcuts.portalParaguayUrl?.trim() || '';
+
+  if (cleanGoogleWallet && !isSafeShortcutUrl(cleanGoogleWallet)) {
+    throw new ServiceValidationError(
+      'La URL de Google Wallet debe empezar con https://, http:// o intent://.'
+    );
+  }
+  if (cleanPortalParaguay && !isSafeShortcutUrl(cleanPortalParaguay)) {
+    throw new ServiceValidationError(
+      'La URL de Portal Paraguay debe empezar con https://, http:// o intent://.'
+    );
+  }
+
+  const cleanCustomLinks: Array<{ id: string; name: string; url: string }> = [];
+  for (const item of shortcuts.customLinks || []) {
+    const name = item.name.trim().slice(0, 80);
+    const url = item.url.trim();
+    if (!name && !url) continue;
+    if (!name || !isSafeShortcutUrl(url)) {
+      throw new ServiceValidationError(
+        `El acceso "${name || 'sin nombre'}" necesita un nombre y una URL válida (https://, http:// o intent://).`
+      );
+    }
+    cleanCustomLinks.push({
+      id: item.id || crypto.randomUUID(),
+      name,
+      url,
+    });
+  }
+
+  const payload: WalletShortcutsConfig = {
+    googleWalletUrl: cleanGoogleWallet,
+    portalParaguayUrl: cleanPortalParaguay,
+    customLinks: cleanCustomLinks.slice(0, 20),
+  };
+
+  await setDoc(doc(db, 'users', uid), { walletShortcuts: payload }, { merge: true });
+}
+
+export interface WalletDocumentPayload {
+  type: DocumentType;
+  title: string;
+  holderName: string;
+  documentNumber?: string;
+  expiryDate?: string;
+  barcodeValue?: string;
+  barcodeFormat?: BarcodeFormat;
+  isFavorite: boolean;
+  notes?: string;
+  frontFile?: File | null;
+  backFile?: File | null;
+  removeBackPhoto?: boolean;
+}
+
+async function deleteStoragePathIfExists(storagePath: string): Promise<void> {
+  if (!storagePath) return;
+  try {
+    await deleteObject(ref(storage, storagePath));
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code !== 'storage/object-not-found') {
+      throw err;
+    }
+  }
+}
+
+export async function saveWalletDocument(
+  uid: string,
+  payload: WalletDocumentPayload,
+  existingItem?: WalletDocument | null
+): Promise<string> {
+  const title = payload.title.trim().slice(0, 100);
+  const holderName = payload.holderName.trim().slice(0, 100);
+  if (!title) {
+    throw new ServiceValidationError('Ingresa un título para el documento.');
+  }
+  if (!holderName) {
+    throw new ServiceValidationError('Ingresa el nombre del titular.');
+  }
+  if (!existingItem && !payload.frontFile) {
+    throw new ServiceValidationError('Debes cargar la foto de frente del documento.');
+  }
+
+  const docRef = existingItem
+    ? doc(db, 'documents', existingItem.id)
+    : doc(collection(db, 'documents'));
+  const docId = docRef.id;
+
+  let frontPath = existingItem?.frontPath || '';
+  if (payload.frontFile) {
+    const compressedFront = await compressDocumentPhoto(payload.frontFile, 1600, 0.85);
+    frontPath = `documents/${uid}/${docId}/front.jpg`;
+    await uploadBytes(ref(storage, frontPath), compressedFront, {
+      contentType: 'image/jpeg',
+    });
+  }
+
+  let backPath = existingItem?.backPath || '';
+  if (payload.backFile) {
+    const compressedBack = await compressDocumentPhoto(payload.backFile, 1600, 0.85);
+    backPath = `documents/${uid}/${docId}/back.jpg`;
+    await uploadBytes(ref(storage, backPath), compressedBack, {
+      contentType: 'image/jpeg',
+    });
+  } else if (payload.removeBackPhoto && existingItem?.backPath) {
+    await deleteStoragePathIfExists(existingItem.backPath);
+    backPath = '';
+  }
+
+  const data: Record<string, unknown> = {
+    type: payload.type,
+    title,
+    holderName,
+    frontPath,
+    isFavorite: Boolean(payload.isFavorite),
+    ownerId: uid,
+  };
+
+  const cleanDocNumber = payload.documentNumber?.trim().slice(0, 100) || '';
+  if (cleanDocNumber) {
+    data.documentNumber = cleanDocNumber;
+  } else if (existingItem?.documentNumber) {
+    data.documentNumber = deleteField();
+  }
+
+  const cleanExpiry = payload.expiryDate?.trim() || '';
+  if (cleanExpiry) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanExpiry)) {
+      throw new ServiceValidationError('La fecha de vencimiento debe tener el formato AAAA-MM-DD.');
+    }
+    data.expiryDate = cleanExpiry;
+  } else if (existingItem?.expiryDate) {
+    data.expiryDate = deleteField();
+  }
+
+  if (backPath) {
+    data.backPath = backPath;
+  } else if (existingItem?.backPath) {
+    data.backPath = deleteField();
+  }
+
+  const cleanBarcodeValue = payload.barcodeValue?.trim().slice(0, 200) || '';
+  if (cleanBarcodeValue) {
+    data.barcodeValue = cleanBarcodeValue;
+    const fmt =
+      payload.barcodeFormat && SUPPORTED_BARCODE_FORMATS.includes(payload.barcodeFormat)
+        ? payload.barcodeFormat
+        : 'code_128';
+    data.barcodeFormat = fmt;
+  } else {
+    if (existingItem?.barcodeValue) data.barcodeValue = deleteField();
+    if (existingItem?.barcodeFormat) data.barcodeFormat = deleteField();
+  }
+
+  const cleanNotes = payload.notes?.trim().slice(0, 500) || '';
+  if (cleanNotes) {
+    data.notes = cleanNotes;
+  } else if (existingItem?.notes) {
+    data.notes = deleteField();
+  }
+
+  if (existingItem) {
+    await updateDoc(docRef, data);
+  } else {
+    await setDoc(docRef, data);
+  }
+
+  return docId;
+}
+
+export async function deleteWalletDocument(documentItem: WalletDocument): Promise<void> {
+  const pathsToDelete = [documentItem.frontPath, documentItem.backPath].filter(
+    (p): p is string => Boolean(p && p.startsWith('documents/'))
+  );
+
+  await Promise.all(pathsToDelete.map((p) => deleteStoragePathIfExists(p)));
+  await deleteDoc(doc(db, 'documents', documentItem.id));
 }
 
 export async function loadSampleUserData(uid: string): Promise<boolean> {
@@ -320,31 +553,47 @@ export async function markRecurringPaymentPaid(
   payment: RecurringPayment,
   accountId: string,
   accounts: Account[],
+  fxRates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES,
   referenceDate: Date = new Date()
 ): Promise<void> {
-  if (!accountId || !accounts.some((a) => a.id === accountId)) {
+  const targetAccount = accounts.find((a) => a.id === accountId);
+  if (!accountId || !targetAccount) {
     throw new ServiceValidationError('Selecciona una cuenta válida para registrar el pago.');
   }
 
   const paidAmount = Math.abs(payment.amount);
+  const txCurrency = normalizeCurrency(payment.currency);
+  const signedTxAmount = -paidAmount;
+  const { accountAmount, isConverted } = computeSignedAccountAmount(
+    signedTxAmount,
+    txCurrency,
+    normalizeCurrency(targetAccount.currency),
+    fxRates
+  );
+
   const currentMonth = format(referenceDate, 'yyyy-MM');
   const batch = writeBatch(db);
   const txRef = doc(collection(db, 'transactions'));
 
-  batch.set(txRef, {
-    amount: -paidAmount,
+  const txData: Record<string, unknown> = {
+    amount: signedTxAmount,
     description: payment.name.slice(0, 200),
     category: payment.category.slice(0, 100),
-    currency: normalizeCurrency(payment.currency),
+    currency: txCurrency,
     date: referenceDate.toISOString(),
     type: 'expense',
     accountId,
     ownerId: uid,
     tags: ['Recurrente'],
-  });
+  };
+  if (isConverted) {
+    txData.accountAmount = accountAmount;
+  }
+
+  batch.set(txRef, txData);
 
   batch.update(doc(db, 'accounts', accountId), {
-    balance: increment(-paidAmount),
+    balance: increment(accountAmount),
   });
 
   const recurringUpdate: Record<string, unknown> = {
@@ -471,21 +720,64 @@ export async function saveAsset(
 export async function ensureCurrentMonthNetWorthSnapshot(
   uid: string,
   month: string,
-  netWorth: number
+  netWorth: number,
+  existingSnapshotNetWorth?: number,
+  referenceDate: Date = new Date()
 ): Promise<boolean> {
-  const snapId = `${uid}_${month}`;
-  const snapRef = doc(db, 'net_worth_snapshots', snapId);
-  const existingSnap = await getDoc(snapRef);
-  if (existingSnap.exists()) {
+  const roundedNetWorth = Math.round(netWorth);
+  const todayKey = format(referenceDate, 'yyyy-MM-dd');
+  const storageKey = `${NET_WORTH_SNAPSHOT_STORAGE_PREFIX}${uid}`;
+
+  let storedMeta: { date?: string; month?: string; netWorth?: number } | null = null;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        storedMeta = JSON.parse(raw) as { date?: string; month?: string; netWorth?: number };
+      }
+    }
+  } catch {
+    storedMeta = null;
+  }
+
+  // Update at most once per calendar day within the same month
+  if (storedMeta?.month === month && storedMeta?.date === todayKey) {
     return false;
   }
 
+  // Skip write if snapshot for this month already has the same rounded net worth
+  const knownNetWorth =
+    typeof existingSnapshotNetWorth === 'number' && Number.isFinite(existingSnapshotNetWorth)
+      ? Math.round(existingSnapshotNetWorth)
+      : storedMeta?.month === month && typeof storedMeta.netWorth === 'number'
+        ? Math.round(storedMeta.netWorth)
+        : undefined;
+
+  if (knownNetWorth !== undefined && knownNetWorth === roundedNetWorth) {
+    return false;
+  }
+
+  const snapId = `${uid}_${month}`;
+  const snapRef = doc(db, 'net_worth_snapshots', snapId);
   const data: Omit<NetWorthSnapshot, 'id'> = {
     month,
-    netWorth: Math.round(netWorth),
+    netWorth: roundedNetWorth,
     ownerId: uid,
   };
+
   await setDoc(snapRef, data);
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        storageKey,
+        JSON.stringify({ date: todayKey, month, netWorth: roundedNetWorth })
+      );
+    }
+  } catch {
+    // Ignore storage failures
+  }
+
   return true;
 }
 
@@ -530,6 +822,7 @@ export async function contributeToSavingsGoal(
   goal: SavingsGoal,
   amount: number,
   accounts: Account[],
+  fxRates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES,
   referenceDate: Date = new Date()
 ): Promise<void> {
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -537,34 +830,53 @@ export async function contributeToSavingsGoal(
   }
 
   const batch = writeBatch(db);
-  batch.update(doc(db, 'savings_goals', goal.id), {
+  const goalUpdate: Record<string, unknown> = {
     currentAmount: increment(amount),
-  });
+  };
 
   if (goal.accountId) {
-    if (!accounts.some((a) => a.id === goal.accountId)) {
+    const targetAccount = accounts.find((a) => a.id === goal.accountId);
+    if (!targetAccount) {
       throw new ServiceValidationError(
         'La cuenta vinculada a esta meta ya no existe. Edita la meta y elige una cuenta válida.'
       );
     }
 
+    goalUpdate.fundedFromAccounts = increment(amount);
+
+    const goalCurrency = normalizeCurrency(goal.currency);
+    const signedTxAmount = -amount;
+    const { accountAmount, isConverted } = computeSignedAccountAmount(
+      signedTxAmount,
+      goalCurrency,
+      normalizeCurrency(targetAccount.currency),
+      fxRates
+    );
+
     const txRef = doc(collection(db, 'transactions'));
-    batch.set(txRef, {
-      amount: -amount,
+    const txData: Record<string, unknown> = {
+      amount: signedTxAmount,
       description: `Aporte a meta: ${goal.name}`.slice(0, 200),
       category: 'Ahorro',
-      currency: normalizeCurrency(goal.currency),
+      currency: goalCurrency,
       date: referenceDate.toISOString(),
       type: 'expense',
       accountId: goal.accountId,
       ownerId: uid,
       tags: ['Ahorro'],
-    });
+    };
+    if (isConverted) {
+      txData.accountAmount = accountAmount;
+    }
+
+    batch.set(txRef, txData);
 
     batch.update(doc(db, 'accounts', goal.accountId), {
-      balance: increment(-amount),
+      balance: increment(accountAmount),
     });
   }
+
+  batch.update(doc(db, 'savings_goals', goal.id), goalUpdate);
 
   await batch.commit();
 }
@@ -649,12 +961,14 @@ export async function recordDebtPayment(
   amount: number,
   accountId: string,
   accounts: Account[],
+  fxRates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES,
   referenceDate: Date = new Date()
 ): Promise<void> {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new ServiceValidationError('Ingresa un monto válido mayor a cero.');
   }
-  if (!accountId || !accounts.some((a) => a.id === accountId)) {
+  const targetAccount = accounts.find((a) => a.id === accountId);
+  if (!accountId || !targetAccount) {
     throw new ServiceValidationError('Selecciona una cuenta válida para registrar el movimiento.');
   }
 
@@ -683,7 +997,14 @@ export async function recordDebtPayment(
   }
 
   const isExpense = debt.direction === 'i_owe';
+  const debtCurrency = normalizeCurrency(debt.currency);
   const signedAmount = isExpense ? -paidAmount : paidAmount;
+  const { accountAmount, isConverted } = computeSignedAccountAmount(
+    signedAmount,
+    debtCurrency,
+    normalizeCurrency(targetAccount.currency),
+    fxRates
+  );
   const cleanCounterparty = debt.counterparty.trim().slice(0, 100);
 
   const batch = writeBatch(db);
@@ -693,14 +1014,17 @@ export async function recordDebtPayment(
   const txData: Record<string, unknown> = {
     amount: signedAmount,
     description: `${isExpense ? 'Pago deuda' : 'Cobro préstamo'}: ${debt.name}`.slice(0, 200),
-    category: isExpense ? 'Varios' : 'Otros ingresos',
-    currency: normalizeCurrency(debt.currency),
+    category: isExpense ? 'Deudas' : 'Otros ingresos',
+    currency: debtCurrency,
     date: referenceDate.toISOString(),
     type: isExpense ? 'expense' : 'income',
     accountId,
     ownerId: uid,
     tags: [isExpense ? 'Deuda' : 'Cobro'],
   };
+  if (isConverted) {
+    txData.accountAmount = accountAmount;
+  }
   if (cleanCounterparty) {
     txData.merchant = cleanCounterparty;
   }
@@ -708,7 +1032,7 @@ export async function recordDebtPayment(
   batch.set(txRef, txData);
 
   batch.update(doc(db, 'accounts', accountId), {
-    balance: increment(signedAmount),
+    balance: increment(accountAmount),
   });
 
   await batch.commit();
@@ -735,7 +1059,8 @@ export async function saveGroceryReceipt(
   payload: SaveGroceryReceiptPayload,
   receiptFile: File,
   accounts: Account[],
-  cards: Card[]
+  cards: Card[],
+  fxRates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES
 ): Promise<void> {
   const cleanMerchant = payload.merchant.trim().slice(0, 100);
   if (!cleanMerchant) {
@@ -773,13 +1098,21 @@ export async function saveGroceryReceipt(
 
   const receiptUrl = await uploadReceiptImage(uid, receiptFile);
   const currency = normalizeCurrency(payload.currency);
+  const targetCurrency = resolveTargetCurrency(payload.accountId, accounts, cards);
+  const signedTxAmount = -absTotal;
+  const { accountAmount, isConverted } = computeSignedAccountAmount(
+    signedTxAmount,
+    currency,
+    targetCurrency,
+    fxRates
+  );
 
   const batch = writeBatch(db);
   const txRef = doc(collection(db, 'transactions'));
   const receiptRef = doc(collection(db, 'grocery_receipts'));
 
-  batch.set(txRef, {
-    amount: -absTotal,
+  const txData: Record<string, unknown> = {
+    amount: signedTxAmount,
     description: `Supermercado: ${cleanMerchant}`.slice(0, 200),
     category: 'Supermercado',
     merchant: cleanMerchant,
@@ -790,7 +1123,12 @@ export async function saveGroceryReceipt(
     ownerId: uid,
     tags: ['Supermercado', 'Ticket'],
     receiptUrl,
-  });
+  };
+  if (isConverted) {
+    txData.accountAmount = accountAmount;
+  }
+
+  batch.set(txRef, txData);
 
   batch.set(receiptRef, {
     merchant: cleanMerchant,
@@ -805,11 +1143,11 @@ export async function saveGroceryReceipt(
 
   if (isAccount) {
     batch.update(doc(db, 'accounts', payload.accountId), {
-      balance: increment(-absTotal),
+      balance: increment(accountAmount),
     });
   } else {
     batch.update(doc(db, 'cards', payload.accountId), {
-      currentBalance: increment(absTotal),
+      currentBalance: increment(-accountAmount),
     });
   }
 
@@ -834,16 +1172,24 @@ export async function saveTransaction(
   payload: TransactionPayload,
   editingItem: Transaction | null,
   accounts: Account[],
-  cards: Card[]
+  cards: Card[],
+  fxRates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES
 ): Promise<void> {
   const batch = writeBatch(db);
   const accountIds = new Set(accounts.map((a) => a.id));
   const cardIds = new Set(cards.map((c) => c.id));
   const cleanMerchant = payload.merchant?.trim().slice(0, 100) || '';
   const currency = normalizeCurrency(payload.currency);
+  const targetCurrency = resolveTargetCurrency(payload.accountId, accounts, cards);
+  const { accountAmount: newAccountAmount, isConverted } = computeSignedAccountAmount(
+    payload.amount,
+    currency,
+    targetCurrency,
+    fxRates
+  );
 
   if (editingItem) {
-    const oldAmount = Number(editingItem.amount);
+    const oldAccountAmount = getStoredAccountAmount(editingItem);
     const oldAccountId = editingItem.accountId;
 
     const updateData: Record<string, unknown> = {
@@ -855,6 +1201,12 @@ export async function saveTransaction(
       accountId: payload.accountId,
       tags: payload.tags.slice(0, 10),
     };
+
+    if (isConverted) {
+      updateData.accountAmount = newAccountAmount;
+    } else if (editingItem.accountAmount !== undefined) {
+      updateData.accountAmount = deleteField();
+    }
 
     if (cleanMerchant) {
       updateData.merchant = cleanMerchant;
@@ -874,7 +1226,7 @@ export async function saveTransaction(
     batch.update(doc(db, 'transactions', editingItem.id), updateData);
 
     if (oldAccountId === payload.accountId) {
-      const delta = payload.amount - oldAmount;
+      const delta = newAccountAmount - oldAccountAmount;
       if (delta !== 0) {
         if (accountIds.has(payload.accountId)) {
           batch.update(doc(db, 'accounts', payload.accountId), { balance: increment(delta) });
@@ -885,15 +1237,23 @@ export async function saveTransaction(
     } else {
       if (oldAccountId) {
         if (accountIds.has(oldAccountId)) {
-          batch.update(doc(db, 'accounts', oldAccountId), { balance: increment(-oldAmount) });
+          batch.update(doc(db, 'accounts', oldAccountId), {
+            balance: increment(-oldAccountAmount),
+          });
         } else if (cardIds.has(oldAccountId)) {
-          batch.update(doc(db, 'cards', oldAccountId), { currentBalance: increment(oldAmount) });
+          batch.update(doc(db, 'cards', oldAccountId), {
+            currentBalance: increment(oldAccountAmount),
+          });
         }
       }
       if (accountIds.has(payload.accountId)) {
-        batch.update(doc(db, 'accounts', payload.accountId), { balance: increment(payload.amount) });
+        batch.update(doc(db, 'accounts', payload.accountId), {
+          balance: increment(newAccountAmount),
+        });
       } else if (cardIds.has(payload.accountId)) {
-        batch.update(doc(db, 'cards', payload.accountId), { currentBalance: increment(-payload.amount) });
+        batch.update(doc(db, 'cards', payload.accountId), {
+          currentBalance: increment(-newAccountAmount),
+        });
       }
     }
   } else {
@@ -910,6 +1270,9 @@ export async function saveTransaction(
       tags: payload.tags.slice(0, 10),
     };
 
+    if (isConverted) {
+      createData.accountAmount = newAccountAmount;
+    }
     if (cleanMerchant) {
       createData.merchant = cleanMerchant;
     }
@@ -923,13 +1286,47 @@ export async function saveTransaction(
     batch.set(txRef, createData);
 
     if (accountIds.has(payload.accountId)) {
-      batch.update(doc(db, 'accounts', payload.accountId), { balance: increment(payload.amount) });
+      batch.update(doc(db, 'accounts', payload.accountId), {
+        balance: increment(newAccountAmount),
+      });
     } else if (cardIds.has(payload.accountId)) {
-      batch.update(doc(db, 'cards', payload.accountId), { currentBalance: increment(-payload.amount) });
+      batch.update(doc(db, 'cards', payload.accountId), {
+        currentBalance: increment(-newAccountAmount),
+      });
     }
   }
 
   await batch.commit();
+}
+
+export async function fetchOlderTransactionsPage(
+  uid: string,
+  beforeDate: string,
+  cursor: QueryDocumentSnapshot<DocumentData> | null,
+  pageSize = 100
+): Promise<{
+  transactions: Transaction[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}> {
+  const constraints: QueryConstraint[] = [
+    where('ownerId', '==', uid),
+    where('date', '<', beforeDate),
+    orderBy('date', 'desc'),
+  ];
+  if (cursor) {
+    constraints.push(startAfter(cursor));
+  }
+  constraints.push(limit(pageSize));
+
+  const snap = await getDocs(query(collection(db, 'transactions'), ...constraints));
+  const transactions = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Transaction);
+  const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : cursor;
+  return {
+    transactions,
+    lastDoc,
+    hasMore: snap.docs.length === pageSize,
+  };
 }
 
 export async function accountHasTransactions(
@@ -942,7 +1339,7 @@ export async function accountHasTransactions(
     return { hasAny: true, knownCount: localMatches.length };
   }
 
-  // Also check Firestore in case there are older transactions beyond the latest 100
+  // Also check Firestore in case there are older transactions beyond the active window
   const snap = await getDocs(
     query(
       collection(db, 'transactions'),
@@ -978,19 +1375,17 @@ export async function deleteRecord(
       );
     }
 
+    const revertAmount = getStoredAccountAmount(tx);
     const batch = writeBatch(db);
-    let reverted = false;
 
     if (accounts.some((a) => a.id === tx.accountId)) {
       batch.update(doc(db, 'accounts', tx.accountId), {
-        balance: increment(-tx.amount),
+        balance: increment(-revertAmount),
       });
-      reverted = true;
     } else if (cards.some((c) => c.id === tx.accountId)) {
       batch.update(doc(db, 'cards', tx.accountId), {
-        currentBalance: increment(tx.amount),
+        currentBalance: increment(revertAmount),
       });
-      reverted = true;
     } else {
       const [accSnap, cardSnap] = await Promise.all([
         getDoc(doc(db, 'accounts', tx.accountId)),
@@ -998,25 +1393,31 @@ export async function deleteRecord(
       ]);
       if (accSnap.exists()) {
         batch.update(doc(db, 'accounts', tx.accountId), {
-          balance: increment(-tx.amount),
+          balance: increment(-revertAmount),
         });
-        reverted = true;
       } else if (cardSnap.exists()) {
         batch.update(doc(db, 'cards', tx.accountId), {
-          currentBalance: increment(tx.amount),
+          currentBalance: increment(revertAmount),
         });
-        reverted = true;
       }
-    }
-
-    if (!reverted) {
-      throw new ServiceValidationError(
-        'No se puede eliminar la transacción porque la cuenta o tarjeta asociada no existe para revertir el saldo.'
-      );
+      // If neither exists, the account/card was already deleted; allow deleting the orphaned transaction.
     }
 
     batch.delete(doc(db, 'transactions', id));
     await batch.commit();
+    return;
+  }
+
+  if (collectionName === 'documents') {
+    const docSnap = await getDoc(doc(db, 'documents', id));
+    if (docSnap.exists()) {
+      const data = docSnap.data() as Partial<WalletDocument>;
+      const paths = [data.frontPath, data.backPath].filter(
+        (p): p is string => Boolean(p && p.startsWith('documents/'))
+      );
+      await Promise.all(paths.map((p) => deleteStoragePathIfExists(p)));
+    }
+    await deleteDoc(doc(db, 'documents', id));
     return;
   }
 
@@ -1029,21 +1430,34 @@ export interface ConfirmPendingOptions {
   amount: number; // signed: >0 income, <0 expense
   category: string;
   merchant?: string;
+  currency?: CurrencyCode;
 }
 
 export async function confirmPendingTransaction(
   uid: string,
   pending: PendingTransaction,
-  options: ConfirmPendingOptions
+  options: ConfirmPendingOptions,
+  accounts: Account[] = [],
+  cards: Card[] = [],
+  fxRates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES
 ): Promise<void> {
   const batch = writeBatch(db);
   const txRef = doc(collection(db, 'transactions'));
   const cleanMerchant = (options.merchant ?? pending.merchant ?? '').trim().slice(0, 100);
+  const txCurrency = normalizeCurrency(options.currency);
+  const targetCurrency = resolveTargetCurrency(options.targetId, accounts, cards);
+  const { accountAmount, isConverted } = computeSignedAccountAmount(
+    options.amount,
+    txCurrency,
+    targetCurrency,
+    fxRates
+  );
 
   const txData: Record<string, unknown> = {
     amount: options.amount,
     description: (pending.rawText || 'Movimiento detectado').slice(0, 200),
     category: (options.category || 'Varios').slice(0, 100),
+    currency: txCurrency,
     accountId: options.targetId,
     date: pending.date,
     type: options.amount > 0 ? 'income' : 'expense',
@@ -1052,6 +1466,9 @@ export async function confirmPendingTransaction(
     confirmedAt: new Date().toISOString(),
   };
 
+  if (isConverted) {
+    txData.accountAmount = accountAmount;
+  }
   if (cleanMerchant) {
     txData.merchant = cleanMerchant;
   }
@@ -1060,11 +1477,11 @@ export async function confirmPendingTransaction(
 
   if (options.targetType === 'account') {
     batch.update(doc(db, 'accounts', options.targetId), {
-      balance: increment(options.amount),
+      balance: increment(accountAmount),
     });
   } else {
     batch.update(doc(db, 'cards', options.targetId), {
-      currentBalance: increment(-options.amount),
+      currentBalance: increment(-accountAmount),
     });
   }
 

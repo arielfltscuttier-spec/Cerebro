@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Bell,
@@ -10,10 +10,18 @@ import {
   Mail,
   Plus,
   Radar,
+  Save,
+  Trash2,
+  Wallet,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import type { User } from 'firebase/auth';
-import type { FxRates, UserProfile } from '../../types';
+import type {
+  CustomWalletShortcut,
+  FxRates,
+  UserProfile,
+  WalletShortcutsConfig,
+} from '../../types';
 import {
   downloadJsonBackup,
   exportMonthlyPdfReport,
@@ -31,6 +39,7 @@ interface SettingsTabProps {
   browserNotificationPermission: NotificationPermission | 'unsupported';
   onToggleBrowserNotifications: () => Promise<void>;
   onRegenerateToken: () => void;
+  onSaveWalletShortcuts: (shortcuts: WalletShortcutsConfig) => Promise<void>;
   onLogout: () => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
@@ -44,11 +53,60 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   browserNotificationPermission,
   onToggleBrowserNotifications,
   onRegenerateToken,
+  onSaveWalletShortcuts,
   onLogout,
   onNotify,
 }) => {
   const [pdfMonth, setPdfMonth] = useState<string>(() => format(new Date(), 'yyyy-MM'));
   const [busyExport, setBusyExport] = useState<'excel' | 'pdf' | 'backup' | null>(null);
+  const [googleWalletUrl, setGoogleWalletUrl] = useState<string>('');
+  const [portalParaguayUrl, setPortalParaguayUrl] = useState<string>('');
+  const [customLinks, setCustomLinks] = useState<CustomWalletShortcut[]>([]);
+  const [isSavingShortcuts, setIsSavingShortcuts] = useState(false);
+
+  useEffect(() => {
+    const cfg = userProfile?.walletShortcuts;
+    setGoogleWalletUrl(cfg?.googleWalletUrl || '');
+    setPortalParaguayUrl(cfg?.portalParaguayUrl || '');
+    setCustomLinks(Array.isArray(cfg?.customLinks) ? cfg.customLinks : []);
+  }, [userProfile?.walletShortcuts]);
+
+  const handleAddCustomShortcut = () => {
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `shortcut-${Date.now()}-${Math.random()}`;
+    setCustomLinks((prev) => [...prev, { id, name: '', url: '' }]);
+  };
+
+  const handleUpdateCustomShortcut = (
+    id: string,
+    field: 'name' | 'url',
+    value: string
+  ) => {
+    setCustomLinks((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, [field]: value } : item))
+    );
+  };
+
+  const handleRemoveCustomShortcut = (id: string) => {
+    setCustomLinks((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleSaveShortcutsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingShortcuts) return;
+    setIsSavingShortcuts(true);
+    try {
+      await onSaveWalletShortcuts({
+        googleWalletUrl: googleWalletUrl.trim(),
+        portalParaguayUrl: portalParaguayUrl.trim(),
+        customLinks,
+      });
+    } finally {
+      setIsSavingShortcuts(false);
+    }
+  };
 
   const copyToClipboard = async (value: string, successMsg: string) => {
     try {
@@ -313,6 +371,114 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           </div>
         </div>
+      </CardWrapper>
+
+      {/* Billetera — Accesos rápidos */}
+      <CardWrapper
+        title="Accesos rápidos de Billetera"
+        subtitle="Personaliza Google Wallet, Portal Paraguay y agrega tus propios enlaces"
+      >
+        <form onSubmit={handleSaveShortcutsSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-2">
+              <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                URL de Google Wallet (opcional)
+              </label>
+              <input
+                type="text"
+                value={googleWalletUrl}
+                onChange={(e) => setGoogleWalletUrl(e.target.value)}
+                placeholder="Vacío = automática (app Android / wallet.google.com)"
+                className="w-full bg-slate-950 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-indigo-500/60"
+              />
+            </div>
+
+            <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-2">
+              <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                URL de Portal Paraguay (opcional)
+              </label>
+              <input
+                type="text"
+                value={portalParaguayUrl}
+                onChange={(e) => setPortalParaguayUrl(e.target.value)}
+                placeholder="Vacío = automática (App Store iOS / Play Store Android)"
+                className="w-full bg-slate-950 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-indigo-500/60"
+              />
+            </div>
+          </div>
+
+          <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Wallet size={15} className="text-indigo-400" />
+                <span className="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+                  Otros accesos propios
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                icon={Plus}
+                onClick={handleAddCustomShortcut}
+                className="py-1.5 px-3 text-[10px] font-black uppercase tracking-widest border border-white/10"
+              >
+                Agregar acceso
+              </Button>
+            </div>
+
+            {customLinks.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No agregaste accesos personalizados todavía. Puedes sumar enlaces de seguros,
+                bancos o portales.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {customLinks.map((link) => (
+                  <div
+                    key={link.id}
+                    className="grid grid-cols-1 sm:grid-cols-[1fr_1.6fr_auto] gap-2 items-center"
+                  >
+                    <input
+                      type="text"
+                      value={link.name}
+                      onChange={(e) => handleUpdateCustomShortcut(link.id, 'name', e.target.value)}
+                      maxLength={80}
+                      placeholder="Nombre (ej: Seguro Médico)"
+                      className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-indigo-500/60 font-bold"
+                    />
+                    <input
+                      type="text"
+                      value={link.url}
+                      onChange={(e) => handleUpdateCustomShortcut(link.id, 'url', e.target.value)}
+                      placeholder="https://... o intent://..."
+                      className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-indigo-500/60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCustomShortcut(link.id)}
+                      aria-label={`Quitar acceso ${link.name || ''}`}
+                      className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition-all justify-self-end"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex justify-end">
+            <Button
+              type="submit"
+              variant="primary"
+              icon={isSavingShortcuts ? Loader2 : Save}
+              disabled={isSavingShortcuts}
+              className="text-[10px] font-black uppercase tracking-widest"
+            >
+              {isSavingShortcuts ? 'Guardando...' : 'Guardar accesos'}
+            </Button>
+          </div>
+        </form>
       </CardWrapper>
 
       {/* Exportar y Respaldo */}

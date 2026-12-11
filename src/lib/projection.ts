@@ -25,7 +25,7 @@ export interface EndOfMonthProjection {
 }
 
 const FIXED_EXPENSE_TAGS = new Set(['recurrente', 'deuda', 'ahorro']);
-const NON_VARIABLE_CATEGORIES = new Set(['transferencia', 'ahorro']);
+const NON_VARIABLE_CATEGORIES = new Set(['transferencia', 'ahorro', 'deudas', 'deuda']);
 
 function getMonthIndex(date: Date): number {
   return date.getFullYear() * 12 + date.getMonth();
@@ -209,9 +209,11 @@ export function calculateEndOfMonthProjection(params: {
   );
 
   // 5. Average daily variable spend this month * remaining days
+  const cardIds = new Set(cards.map((c) => c.id));
   let variableSpendThisMonthPYG = 0;
   for (const tx of allTransactions) {
     if (tx.type !== 'expense' && tx.amount >= 0) continue;
+    if (cardIds.has(tx.accountId)) continue;
 
     let d: Date;
     try {

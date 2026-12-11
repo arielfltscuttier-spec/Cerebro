@@ -39,8 +39,9 @@ service cloud.firestore {
 
     function isValidTransaction(data) {
       return data.keys().hasAll(['amount', 'description', 'category', 'date', 'type', 'accountId', 'ownerId'])
-          && data.keys().hasOnly(['amount', 'description', 'category', 'merchant', 'currency', 'date', 'type', 'accountId', 'ownerId', 'tags', 'receiptUrl', 'warranty', 'confirmedAt'])
+          && data.keys().hasOnly(['amount', 'accountAmount', 'description', 'category', 'merchant', 'currency', 'date', 'type', 'accountId', 'ownerId', 'tags', 'receiptUrl', 'warranty', 'confirmedAt'])
           && data.amount is number
+          && (!('accountAmount' in data) || data.accountAmount is number)
           && data.description is string && data.description.size() <= 200
           && data.category is string && data.category.size() <= 100
           && (!('merchant' in data) || (data.merchant is string && data.merchant.size() <= 100))
@@ -146,10 +147,11 @@ service cloud.firestore {
 
     function isValidSavingsGoal(data) {
       return data.keys().hasAll(['name', 'targetAmount', 'currentAmount', 'currency', 'targetDate', 'ownerId'])
-          && data.keys().hasOnly(['name', 'targetAmount', 'currentAmount', 'currency', 'targetDate', 'accountId', 'ownerId'])
+          && data.keys().hasOnly(['name', 'targetAmount', 'currentAmount', 'fundedFromAccounts', 'currency', 'targetDate', 'accountId', 'ownerId'])
           && data.name is string && data.name.size() > 0 && data.name.size() <= 100
           && data.targetAmount is number && data.targetAmount > 0
           && data.currentAmount is number && data.currentAmount >= 0
+          && (!('fundedFromAccounts' in data) || (data.fundedFromAccounts is number && data.fundedFromAccounts >= 0))
           && isValidCurrency(data.currency)
           && data.targetDate is string && data.targetDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
           && data.ownerId == request.auth.uid
@@ -193,6 +195,29 @@ service cloud.firestore {
           && data.ownerId == request.auth.uid;
     }
 
+    function isValidDocument(data) {
+      return data.keys().hasAll(['type', 'title', 'holderName', 'frontPath', 'isFavorite', 'ownerId'])
+          && data.keys().hasOnly(['type', 'title', 'holderName', 'documentNumber', 'expiryDate', 'frontPath', 'backPath', 'barcodeValue', 'barcodeFormat', 'isFavorite', 'notes', 'ownerId'])
+          && data.type in ['cedula', 'licencia', 'habilitacion', 'carnet', 'seguro', 'otro']
+          && data.title is string && data.title.size() > 0 && data.title.size() <= 100
+          && data.holderName is string && data.holderName.size() > 0 && data.holderName.size() <= 100
+          && (!('documentNumber' in data) || (data.documentNumber is string && data.documentNumber.size() <= 100))
+          && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+          && data.frontPath is string && data.frontPath.size() > 0 && data.frontPath.size() <= 300
+          && data.frontPath.matches('^documents/[^/]+/[^/]+/front\\.jpg$')
+          && data.frontPath.split('/')[1] == request.auth.uid
+          && (!('backPath' in data) || (
+            data.backPath is string && data.backPath.size() > 0 && data.backPath.size() <= 300
+            && data.backPath.matches('^documents/[^/]+/[^/]+/back\\.jpg$')
+            && data.backPath.split('/')[1] == request.auth.uid
+          ))
+          && (!('barcodeValue' in data) || (data.barcodeValue is string && data.barcodeValue.size() > 0 && data.barcodeValue.size() <= 200))
+          && (!('barcodeFormat' in data) || data.barcodeFormat in ['code_128', 'code_39', 'ean_13', 'itf', 'qr_code', 'pdf417'])
+          && data.isFavorite is bool
+          && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+          && data.ownerId == request.auth.uid;
+    }
+
     function isValidBenefit(data) {
       return data.keys().hasAll(['title', 'bank', 'description', 'discount', 'days', 'category', 'ownerId', 'isActive'])
           && data.keys().size() == 8
@@ -222,7 +247,7 @@ service cloud.firestore {
     }
 
     match /accounts/{accId} {
-      allow get: if isValidId(accId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(accId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(accId) && isValidAccount(incoming());
       allow update: if isVerified() && isValidId(accId) && isOwner(existing().ownerId) 
@@ -235,18 +260,18 @@ service cloud.firestore {
     }
 
     match /transactions/{txId} {
-      allow get: if isValidId(txId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(txId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(txId) && isValidTransaction(incoming());
       allow update: if isVerified() && isValidId(txId) && isOwner(existing().ownerId)
                     && isValidTransaction(incoming())
                     && incoming().ownerId == existing().ownerId
-                    && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'description', 'category', 'merchant', 'currency', 'type', 'accountId', 'tags', 'receiptUrl', 'warranty']);
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'accountAmount', 'description', 'category', 'merchant', 'currency', 'type', 'accountId', 'tags', 'receiptUrl', 'warranty']);
       allow delete: if isValidId(txId) && isOwner(existing().ownerId);
     }
 
     match /pending_transactions/{ptxId} {
-      allow get: if isValidId(ptxId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(ptxId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(ptxId) && isValidPendingTransaction(incoming());
       allow update: if isVerified() && isValidId(ptxId) && isOwner(existing().ownerId)
@@ -257,7 +282,7 @@ service cloud.firestore {
     }
 
     match /cards/{cId} {
-      allow get: if isValidId(cId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(cId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(cId) && isValidCard(incoming());
       allow update: if isVerified() && isValidId(cId) && isOwner(existing().ownerId)
@@ -269,7 +294,7 @@ service cloud.firestore {
     }
 
     match /envelopes/{eId} {
-      allow get: if isValidId(eId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(eId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(eId) && isValidEnvelope(incoming());
       allow update: if isVerified() && isValidId(eId) && isOwner(existing().ownerId)
@@ -281,7 +306,7 @@ service cloud.firestore {
     }
 
     match /benefits/{bId} {
-      allow get: if isValidId(bId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(bId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(bId) && isValidBenefit(incoming());
       allow update: if isVerified() && isValidId(bId) && isOwner(existing().ownerId)
@@ -293,7 +318,7 @@ service cloud.firestore {
     }
 
     match /recurring_payments/{rpId} {
-      allow get: if isValidId(rpId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(rpId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(rpId) && isValidRecurringPayment(incoming());
       allow update: if isVerified() && isValidId(rpId) && isOwner(existing().ownerId)
@@ -303,7 +328,7 @@ service cloud.firestore {
     }
 
     match /budgets/{bId} {
-      allow get: if isValidId(bId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(bId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(bId) && isValidBudget(incoming());
       allow update: if isVerified() && isValidId(bId) && isOwner(existing().ownerId)
@@ -313,7 +338,7 @@ service cloud.firestore {
     }
 
     match /assets/{assetId} {
-      allow get: if isValidId(assetId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(assetId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(assetId) && isValidAsset(incoming());
       allow update: if isVerified() && isValidId(assetId) && isOwner(existing().ownerId)
@@ -323,7 +348,7 @@ service cloud.firestore {
     }
 
     match /net_worth_snapshots/{snapId} {
-      allow get: if isValidId(snapId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(snapId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(snapId) && isValidNetWorthSnapshot(incoming());
       allow update: if isVerified() && isValidId(snapId) && isOwner(existing().ownerId)
@@ -333,7 +358,7 @@ service cloud.firestore {
     }
 
     match /savings_goals/{goalId} {
-      allow get: if isValidId(goalId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(goalId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(goalId) && isValidSavingsGoal(incoming());
       allow update: if isVerified() && isValidId(goalId) && isOwner(existing().ownerId)
@@ -343,7 +368,7 @@ service cloud.firestore {
     }
 
     match /debts/{debtId} {
-      allow get: if isValidId(debtId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(debtId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(debtId) && isValidDebt(incoming());
       allow update: if isVerified() && isValidId(debtId) && isOwner(existing().ownerId)
@@ -353,13 +378,23 @@ service cloud.firestore {
     }
 
     match /grocery_receipts/{receiptId} {
-      allow get: if isValidId(receiptId) && isOwner(existing().ownerId);
+      allow get: if isSignedIn() && isValidId(receiptId) && (resource == null || isOwner(resource.data.ownerId));
       allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isValidId(receiptId) && isValidGroceryReceipt(incoming());
       allow update: if isVerified() && isValidId(receiptId) && isOwner(existing().ownerId)
                     && incoming().ownerId == existing().ownerId
                     && isValidGroceryReceipt(incoming());
       allow delete: if isValidId(receiptId) && isOwner(existing().ownerId);
+    }
+
+    match /documents/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && (resource == null || isOwner(resource.data.ownerId));
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(docId) && isValidDocument(incoming());
+      allow update: if isVerified() && isValidId(docId) && isOwner(existing().ownerId)
+                    && incoming().ownerId == existing().ownerId
+                    && isValidDocument(incoming());
+      allow delete: if isValidId(docId) && isOwner(existing().ownerId);
     }
   }
 }

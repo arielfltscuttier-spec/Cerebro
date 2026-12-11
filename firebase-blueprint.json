@@ -10,7 +10,8 @@
         "displayName": { "type": "string" },
         "currency": { "type": "string", "default": "Gs" },
         "radarToken": { "type": "string" },
-        "gmailConnected": { "type": "boolean" }
+        "gmailConnected": { "type": "boolean" },
+        "walletShortcuts": { "type": "object" }
       },
       "required": ["uid", "email"]
     },
@@ -33,6 +34,7 @@
       "type": "object",
       "properties": {
         "amount": { "type": "number" },
+        "accountAmount": { "type": "number" },
         "description": { "type": "string", "maxLength": 200 },
         "category": { "type": "string", "maxLength": 100 },
         "merchant": { "type": "string", "maxLength": 100 },
@@ -172,6 +174,7 @@
         "name": { "type": "string", "maxLength": 100 },
         "targetAmount": { "type": "number" },
         "currentAmount": { "type": "number" },
+        "fundedFromAccounts": { "type": "number" },
         "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
         "targetDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "accountId": { "type": "string", "maxLength": 128 },
@@ -216,6 +219,26 @@
         "ownerId": { "type": "string" }
       },
       "required": ["merchant", "date", "total", "currency", "items", "receiptUrl", "transactionId", "ownerId"]
+    },
+    "WalletDocument": {
+      "title": "Personal Document",
+      "description": "Personal identification, vehicle, insurance, or membership document metadata with private Storage paths and optional barcode.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["cedula", "licencia", "habilitacion", "carnet", "seguro", "otro"] },
+        "title": { "type": "string", "maxLength": 100 },
+        "holderName": { "type": "string", "maxLength": 100 },
+        "documentNumber": { "type": "string", "maxLength": 100 },
+        "expiryDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "frontPath": { "type": "string", "maxLength": 300 },
+        "backPath": { "type": "string", "maxLength": 300 },
+        "barcodeValue": { "type": "string", "maxLength": 200 },
+        "barcodeFormat": { "type": "string", "enum": ["code_128", "code_39", "ean_13", "itf", "qr_code", "pdf417"] },
+        "isFavorite": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["type", "title", "holderName", "frontPath", "isFavorite", "ownerId"]
     }
   },
   "firestore": {
@@ -274,6 +297,10 @@
     "/grocery_receipts/{receiptId}": {
       "schema": "GroceryReceipt",
       "description": "Scanned supermarket receipts and itemized grocery products."
+    },
+    "/documents/{documentId}": {
+      "schema": "WalletDocument",
+      "description": "Personal documents stored in the user's digital wallet."
     }
   }
 }

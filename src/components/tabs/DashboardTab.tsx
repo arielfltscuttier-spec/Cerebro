@@ -11,9 +11,11 @@ import {
   CreditCard,
   Gauge,
   Home,
+  IdCard,
   Lightbulb,
   PiggyBank,
   Plus,
+  QrCode,
   ShoppingCart,
   TrendingDown,
   TrendingUp,
@@ -21,7 +23,16 @@ import {
   Zap,
 } from 'lucide-react';
 import { differenceInCalendarDays, format, parseISO, startOfDay, subMonths } from 'date-fns';
-import type { Account, Asset, Benefit, Card, FxRates, NetWorthSnapshot, Transaction } from '../../types';
+import type {
+  Account,
+  Asset,
+  Benefit,
+  Card,
+  FxRates,
+  NetWorthSnapshot,
+  Transaction,
+  WalletDocument,
+} from '../../types';
 import {
   doesBenefitApplyToday,
   normalizeText,
@@ -54,6 +65,7 @@ interface DashboardTabProps {
   patrimonioNeto: number;
   totalCuentas: number;
   totalActivos: number;
+  totalMetasAhorro?: number;
   totalDeuda: number;
   totalDeudasIOwe: number;
   totalDeudasOwedToMe: number;
@@ -64,6 +76,9 @@ interface DashboardTabProps {
   onLoadSampleData: () => void;
   onOpenAccountModal: (account?: Account | null) => void;
   onOpenAssetModal: (asset?: Asset | null) => void;
+  favoriteDocument?: WalletDocument | null;
+  onOpenFavoriteDocument?: (doc: WalletDocument) => void;
+  onOpenWallet?: () => void;
   onOpenControl: () => void;
   onOpenDebts: () => void;
   onOpenSupermarket: () => void;
@@ -99,6 +114,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   patrimonioNeto,
   totalCuentas,
   totalActivos,
+  totalMetasAhorro = 0,
   totalDeuda,
   totalDeudasIOwe,
   totalDeudasOwedToMe,
@@ -109,6 +125,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onLoadSampleData,
   onOpenAccountModal,
   onOpenAssetModal,
+  favoriteDocument = null,
+  onOpenFavoriteDocument,
+  onOpenWallet,
   onOpenControl,
   onOpenDebts,
   onOpenSupermarket,
@@ -188,6 +207,34 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       exit={{ opacity: 0, x: -20 }}
       className="space-y-6"
     >
+      {/* Acceso directo Mi carnet (documento favorito) */}
+      {favoriteDocument && onOpenFavoriteDocument && (
+        <div className="bg-indigo-600/10 border border-indigo-500/25 rounded-3xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl shadow-indigo-500/5">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="bg-indigo-600 p-2.5 rounded-2xl text-white shadow-lg shadow-indigo-500/30 shrink-0">
+              <QrCode size={20} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-black text-indigo-300 uppercase tracking-[0.2em]">
+                Acceso directo · Favorito
+              </p>
+              <h4 className="font-black text-white text-sm truncate">
+                {favoriteDocument.title}
+                <span className="text-slate-400 font-bold"> · {favoriteDocument.holderName}</span>
+              </h4>
+            </div>
+          </div>
+          <Button
+            variant="primary"
+            icon={QrCode}
+            onClick={() => onOpenFavoriteDocument(favoriteDocument)}
+            className="text-xs font-black uppercase tracking-widest shrink-0 py-2.5 px-4"
+          >
+            Mi carnet
+          </Button>
+        </div>
+      )}
+
       {/* Avisos de vencimientos y presupuestos */}
       {totalAlertsCount > 0 && (
         <CardWrapper className="bg-slate-900/70 border-white/10">
@@ -206,7 +253,16 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {dueAlerts.some((a) => a.kind === 'document') && onOpenWallet && (
+                <Button
+                  variant="ghost"
+                  onClick={onOpenWallet}
+                  className="py-1.5 px-3 text-[10px] font-black uppercase tracking-widest border border-white/5"
+                >
+                  Ver Billetera
+                </Button>
+              )}
               {budgetAlerts.length > 0 && (
                 <Button
                   variant="ghost"
@@ -216,7 +272,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   Ver Presupuestos
                 </Button>
               )}
-              {(dueAlerts.length > 0 || subscriptionAlerts.length > 0) && (
+              {(dueAlerts.some((a) => a.kind !== 'document') || subscriptionAlerts.length > 0) && (
                 <Button
                   variant="ghost"
                   onClick={onOpenControl}
@@ -232,7 +288,13 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             {dueAlerts.map((alert) => (
               <div
                 key={alert.id}
-                onClick={alert.kind === 'debt' ? onOpenDebts : onOpenControl}
+                onClick={
+                  alert.kind === 'document'
+                    ? onOpenWallet ?? onOpenControl
+                    : alert.kind === 'debt'
+                      ? onOpenDebts
+                      : onOpenControl
+                }
                 className={cn(
                   'cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-2xl border transition-all',
                   alert.severity === 'overdue' &&
@@ -244,21 +306,33 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 )}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <Calendar
-                    size={16}
-                    className={cn(
-                      'shrink-0',
-                      alert.severity === 'overdue' && 'text-rose-400',
-                      alert.severity === 'urgent' && 'text-amber-400',
-                      alert.severity === 'upcoming' && 'text-slate-400'
-                    )}
-                  />
+                  {alert.kind === 'document' ? (
+                    <IdCard
+                      size={16}
+                      className={cn(
+                        'shrink-0',
+                        alert.severity === 'overdue' && 'text-rose-400',
+                        alert.severity === 'urgent' && 'text-amber-400',
+                        alert.severity === 'upcoming' && 'text-indigo-400'
+                      )}
+                    />
+                  ) : (
+                    <Calendar
+                      size={16}
+                      className={cn(
+                        'shrink-0',
+                        alert.severity === 'overdue' && 'text-rose-400',
+                        alert.severity === 'urgent' && 'text-amber-400',
+                        alert.severity === 'upcoming' && 'text-slate-400'
+                      )}
+                    />
+                  )}
                   <div className="min-w-0">
                     <p className="text-xs font-black text-white uppercase tracking-tight truncate">
                       {alert.title}
                     </p>
                     <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
-                      {alert.subtitle} · {format(alert.dueDate, 'dd/MM')}
+                      {alert.subtitle} · {format(alert.dueDate, 'dd/MM/yyyy')}
                     </p>
                   </div>
                 </div>
@@ -276,16 +350,18 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   >
                     {formatDueCountdown(alert.daysUntil)}
                   </span>
-                  <span className="text-xs font-black text-white text-right">
-                    {formatGs(alert.amount)}
-                    {alert.currency &&
-                      alert.currency !== 'PYG' &&
-                      alert.originalAmount !== undefined && (
-                        <span className="ml-1.5 text-[10px] font-bold text-slate-400">
-                          ({formatMoney(alert.originalAmount, alert.currency)})
-                        </span>
-                      )}
-                  </span>
+                  {alert.kind !== 'document' && (
+                    <span className="text-xs font-black text-white text-right">
+                      {formatGs(alert.amount)}
+                      {alert.currency &&
+                        alert.currency !== 'PYG' &&
+                        alert.originalAmount !== undefined && (
+                          <span className="ml-1.5 text-[10px] font-bold text-slate-400">
+                            ({formatMoney(alert.originalAmount, alert.currency)})
+                          </span>
+                        )}
+                    </span>
+                  )}
                 </div>
               </div>
             ))}
@@ -415,6 +491,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <p className="text-[10px] text-slate-400 font-bold mb-3 leading-relaxed">
             Cuentas {formatGs(totalCuentas)}
             {totalActivos > 0 ? ` + Activos ${formatGs(totalActivos)}` : ''}
+            {totalMetasAhorro > 0 ? ` + Metas ${formatGs(totalMetasAhorro)}` : ''}
             {totalDeudasOwedToMe > 0 ? ` + Por cobrar ${formatGs(totalDeudasOwedToMe)}` : ''}
             {totalDeuda > 0 ? ` − Tarjetas ${formatGs(totalDeuda)}` : ''}
             {totalDeudasIOwe > 0 ? ` − Deudas ${formatGs(totalDeudasIOwe)}` : ''}

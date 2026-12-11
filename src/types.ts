@@ -6,6 +6,18 @@ export interface FxRates {
   updatedAt: string;
 }
 
+export interface CustomWalletShortcut {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export interface WalletShortcutsConfig {
+  googleWalletUrl?: string;
+  portalParaguayUrl?: string;
+  customLinks?: CustomWalletShortcut[];
+}
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -13,6 +25,7 @@ export interface UserProfile {
   currency: string;
   radarToken?: string;
   gmailConnected?: boolean;
+  walletShortcuts?: WalletShortcutsConfig;
 }
 
 export interface Account {
@@ -33,6 +46,7 @@ export interface WarrantyInfo {
 export interface Transaction {
   id: string;
   amount: number;
+  accountAmount?: number;
   description: string;
   category: string;
   merchant?: string;
@@ -138,6 +152,7 @@ export interface SavingsGoal {
   name: string;
   targetAmount: number;
   currentAmount: number;
+  fundedFromAccounts?: number;
   currency?: CurrencyCode;
   targetDate: string; // yyyy-MM-dd
   accountId?: string;
@@ -204,6 +219,38 @@ export interface FinanceChatMessage {
   text: string;
 }
 
+export type DocumentType =
+  | 'cedula'
+  | 'licencia'
+  | 'habilitacion'
+  | 'carnet'
+  | 'seguro'
+  | 'otro';
+
+export type BarcodeFormat =
+  | 'code_128'
+  | 'code_39'
+  | 'ean_13'
+  | 'itf'
+  | 'qr_code'
+  | 'pdf417';
+
+export interface WalletDocument {
+  id: string;
+  type: DocumentType;
+  title: string;
+  holderName: string;
+  documentNumber?: string;
+  expiryDate?: string; // yyyy-MM-dd
+  frontPath: string;
+  backPath?: string;
+  barcodeValue?: string;
+  barcodeFormat?: BarcodeFormat;
+  isFavorite: boolean;
+  notes?: string;
+  ownerId: string;
+}
+
 export type ActiveTab =
   | 'dashboard'
   | 'supermarket'
@@ -212,6 +259,7 @@ export type ActiveTab =
   | 'ask'
   | 'control'
   | 'debts'
+  | 'wallet'
   | 'history'
   | 'envelopes'
   | 'settings';
@@ -223,6 +271,7 @@ export type ModalState =
   | { type: 'envelope'; item: Envelope | null }
   | { type: 'savings_goal'; item: SavingsGoal | null }
   | { type: 'debt'; item: Debt | null }
+  | { type: 'document'; item: WalletDocument | null }
   | { type: 'transaction'; item: Transaction | null }
   | { type: 'benefit'; item: Benefit | null }
   | { type: 'recurring'; item: RecurringPayment | null }
@@ -250,6 +299,7 @@ export type DeletableCollection =
   | 'envelopes'
   | 'savings_goals'
   | 'debts'
+  | 'documents'
   | 'transactions'
   | 'benefits'
   | 'recurring_payments'

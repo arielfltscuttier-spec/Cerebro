@@ -11,6 +11,7 @@ export const CATEGORIES = [
   'Hogar',
   'Transferencia',
   'Ahorro',
+  'Deudas',
   'Salario',
   'Otros ingresos',
   'Varios',

@@ -9,11 +9,12 @@ import {
 import {
   collection,
   doc,
-  limit,
   onSnapshot,
   orderBy,
   query,
   where,
+  type DocumentData,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -31,11 +32,12 @@ import {
   Radar,
   Settings,
   TrendingUp,
+  Wallet,
   X,
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { format, parseISO, subMonths } from 'date-fns';
+import { format, parseISO, startOfMonth, subMonths } from 'date-fns';
 import { auth, db } from './lib/firebase';
 import { cn, DEFAULT_FX_RATES, nextDueDate, normalizeCurrency, toPYG } from './lib/format';
 import {
@@ -47,6 +49,7 @@ import {
   getMonthlyExpensesByMerchant,
   isBrowserNotificationsEnabled,
   isBrowserNotificationSupported,
+  normalizeText,
   notifyTodayAndTomorrowDues,
   setBrowserNotificationsEnabled,
 } from './lib/alerts';
@@ -60,6 +63,7 @@ import {
   createUserProfile,
   deleteRecord,
   ensureCurrentMonthNetWorthSnapshot,
+  fetchOlderTransactionsPage,
   handleFirestoreError,
   loadSampleUserData,
   markRecurringPaymentPaid,
@@ -77,6 +81,8 @@ import {
   saveRecurringPayment,
   saveSavingsGoal,
   saveTransaction,
+  saveWalletDocument,
+  saveWalletShortcuts,
   uploadReceiptImage,
   type AccountPayload,
   type AssetPayload,
@@ -90,6 +96,7 @@ import {
   type SaveGroceryReceiptPayload,
   type SavingsGoalPayload,
   type TransactionPayload,
+  type WalletDocumentPayload,
 } from './lib/services';
 import type {
   Account,
@@ -116,6 +123,8 @@ import type {
   ToastMessage,
   Transaction,
   UserProfile,
+  WalletDocument,
+  WalletShortcutsConfig,
 } from './types';
 import { Button } from './components/ui/Button';
 import { ToastContainer } from './components/ui/ToastContainer';
@@ -133,6 +142,9 @@ import { CardModal } from './components/modals/CardModal';
 import { EnvelopeModal } from './components/modals/EnvelopeModal';
 import { SavingsGoalModal } from './components/modals/SavingsGoalModal';
 import { DebtModal } from './components/modals/DebtModal';
+import { DocumentModal } from './components/modals/DocumentModal';
+import { DocumentPhotoViewerModal } from './components/modals/DocumentPhotoViewerModal';
+import { BarcodeFullscreenModal } from './components/modals/BarcodeFullscreenModal';
 import { BudgetModal } from './components/modals/BudgetModal';
 import { TransactionModal } from './components/modals/TransactionModal';
 import { BenefitModal } from './components/modals/BenefitModal';
@@ -142,6 +154,7 @@ import { ReceiptViewerModal } from './components/modals/ReceiptViewerModal';
 const StrategyTab = lazy(() => import('./components/tabs/StrategyTab'));
 const SupermarketTab = lazy(() => import('./components/tabs/SupermarketTab'));
 const AskTab = lazy(() => import('./components/tabs/AskTab'));
+const WalletTab = lazy(() => import('./components/tabs/WalletTab'));
 
 function formatAuthError(error: unknown): string {
   const errObj = error as { code?: string; message?: string } | null;
@@ -180,16 +193,24 @@ export default function App() {
   const [envelopes, setEnvelopes] = useState<Envelope[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [debts, setDebts] = useState<Debt[]>([]);
-  const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
+  const [windowTransactions, setWindowTransactions] = useState<Transaction[]>([]);
+  const [olderTransactions, setOlderTransactions] = useState<Transaction[]>([]);
+  const [olderTransactionsCursor, setOlderTransactionsCursor] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreOlderTransactions, setHasMoreOlderTransactions] = useState(true);
+  const [isLoadingMoreTransactions, setIsLoadingMoreTransactions] = useState(false);
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
   const [benefits, setBenefits] = useState<Benefit[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [recurringPayments, setRecurringPayments] = useState<RecurringPayment[]>([]);
   const [groceryReceipts, setGroceryReceipts] = useState<GroceryReceipt[]>([]);
+  const [walletDocuments, setWalletDocuments] = useState<WalletDocument[]>([]);
   const [fxRates, setFxRates] = useState<FxRates>(DEFAULT_FX_RATES);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [assetsLoaded, setAssetsLoaded] = useState(false);
   const [debtsLoaded, setDebtsLoaded] = useState(false);
+  const [documentsLoaded, setDocumentsLoaded] = useState(false);
+  const [savingsGoalsLoaded, setSavingsGoalsLoaded] = useState(false);
   const [snapshotsLoaded, setSnapshotsLoaded] = useState(false);
   const [cardsLoaded, setCardsLoaded] = useState(false);
   const [recurringLoaded, setRecurringLoaded] = useState(false);
@@ -198,6 +219,7 @@ export default function App() {
   const [sampleDataLoaded, setSampleDataLoaded] = useState(false);
   const [isRegeneratingToken, setIsRegeneratingToken] = useState(false);
   const snapshotCheckedRef = useRef<string | null>(null);
+  const handledShowParamRef = useRef(false);
 
   // Browser notification state
   const [browserNotificationsEnabled, setBrowserNotificationsEnabledState] = useState<boolean>(() =>
@@ -217,6 +239,8 @@ export default function App() {
   );
   const [debtDefaultDirection, setDebtDefaultDirection] = useState<DebtDirection>('i_owe');
   const [viewingReceipt, setViewingReceipt] = useState<string | null>(null);
+  const [viewingDocumentPhotos, setViewingDocumentPhotos] = useState<WalletDocument | null>(null);
+  const [fullscreenBarcodeDoc, setFullscreenBarcodeDoc] = useState<WalletDocument | null>(null);
 
   // AI States
   const [aiStrategy, setAiStrategy] = useState<string | null>(null);
@@ -249,7 +273,27 @@ export default function App() {
     setRecurringPrefill(null);
   }, []);
 
-  // Derived data (single 100-item transactions listener -> derive recent 10 via slice)
+  // Active 3-month transaction window start (1st day of the month 3 months ago)
+  const transactionsWindowStart = useMemo(
+    () => format(startOfMonth(subMonths(new Date(), 3)), 'yyyy-MM-dd'),
+    []
+  );
+
+  // Merge live 3-month window transactions with paginated older transactions (deduplicated)
+  const allTransactions = useMemo(() => {
+    if (olderTransactions.length === 0) return windowTransactions;
+    const seen = new Set(windowTransactions.map((t) => t.id));
+    const merged = [...windowTransactions];
+    for (const tx of olderTransactions) {
+      if (!seen.has(tx.id)) {
+        seen.add(tx.id);
+        merged.push(tx);
+      }
+    }
+    return merged;
+  }, [windowTransactions, olderTransactions]);
+
+  // Derived data (derive recent 10 via slice)
   const recentTransactions = useMemo(() => allTransactions.slice(0, 10), [allTransactions]);
 
   const activeWarranties = useMemo<ActiveWarranty[]>(
@@ -268,8 +312,26 @@ export default function App() {
   );
 
   const dueAlerts = useMemo(
-    () => getDueAlerts(cards, recurringPayments, fxRates, new Date(), debts),
-    [cards, recurringPayments, fxRates, debts]
+    () => getDueAlerts(cards, recurringPayments, fxRates, new Date(), debts, walletDocuments),
+    [cards, recurringPayments, fxRates, debts, walletDocuments]
+  );
+
+  const financialDueAlertsCount = useMemo(
+    () => dueAlerts.filter((a) => a.kind !== 'document').length,
+    [dueAlerts]
+  );
+
+  const documentDueAlertsCount = useMemo(
+    () => dueAlerts.filter((a) => a.kind === 'document').length,
+    [dueAlerts]
+  );
+
+  const favoriteDocument = useMemo(
+    () =>
+      walletDocuments.find((d) => d.isFavorite && Boolean(d.barcodeValue?.trim())) ||
+      walletDocuments.find((d) => d.isFavorite) ||
+      null,
+    [walletDocuments]
   );
 
   const budgetAlerts = useMemo(
@@ -307,9 +369,50 @@ export default function App() {
 
   // Daily browser notifications on app open for today/tomorrow dues
   useEffect(() => {
-    if (!user || !cardsLoaded || !recurringLoaded || !debtsLoaded || !browserNotificationsEnabled) return;
+    if (
+      !user ||
+      !cardsLoaded ||
+      !recurringLoaded ||
+      !debtsLoaded ||
+      !documentsLoaded ||
+      !browserNotificationsEnabled
+    ) {
+      return;
+    }
     notifyTodayAndTomorrowDues(dueAlerts);
-  }, [user, cardsLoaded, recurringLoaded, debtsLoaded, browserNotificationsEnabled, dueAlerts]);
+  }, [
+    user,
+    cardsLoaded,
+    recurringLoaded,
+    debtsLoaded,
+    documentsLoaded,
+    browserNotificationsEnabled,
+    dueAlerts,
+  ]);
+
+  // Handle direct deep-link ?show=doc-{id} to open barcode fullscreen immediately
+  useEffect(() => {
+    if (!user || !documentsLoaded || handledShowParamRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const showParam = params.get('show');
+    if (!showParam || !showParam.startsWith('doc-')) return;
+
+    handledShowParamRef.current = true;
+    const targetId = showParam.slice(4).trim();
+    if (!targetId) return;
+
+    const matched = walletDocuments.find((d) => d.id === targetId);
+    if (!matched) {
+      showToast('No se encontró el documento indicado en el acceso directo.', 'info');
+      return;
+    }
+
+    if (matched.barcodeValue?.trim()) {
+      setFullscreenBarcodeDoc(matched);
+    } else {
+      setViewingDocumentPhotos(matched);
+    }
+  }, [user, documentsLoaded, walletDocuments, showToast]);
 
   // Auth Listener
   useEffect(() => {
@@ -327,23 +430,33 @@ export default function App() {
         setEnvelopes([]);
         setSavingsGoals([]);
         setDebts([]);
-        setAllTransactions([]);
+        setWindowTransactions([]);
+        setOlderTransactions([]);
+        setOlderTransactionsCursor(null);
+        setHasMoreOlderTransactions(true);
+        setIsLoadingMoreTransactions(false);
         setPendingTransactions([]);
         setBenefits([]);
         setBudgets([]);
         setRecurringPayments([]);
         setGroceryReceipts([]);
+        setWalletDocuments([]);
         setFxRates(DEFAULT_FX_RATES);
         setAccountsLoaded(false);
         setAssetsLoaded(false);
         setDebtsLoaded(false);
+        setDocumentsLoaded(false);
+        setSavingsGoalsLoaded(false);
         setSnapshotsLoaded(false);
         setCardsLoaded(false);
         setRecurringLoaded(false);
         setFxLoaded(false);
         setSampleDataLoaded(false);
         setChatMessages([]);
+        setViewingDocumentPhotos(null);
+        setFullscreenBarcodeDoc(null);
         snapshotCheckedRef.current = null;
+        handledShowParamRef.current = false;
       }
     });
     return () => unsubscribe();
@@ -399,9 +512,15 @@ export default function App() {
     setAccountsLoaded(false);
     setAssetsLoaded(false);
     setDebtsLoaded(false);
+    setDocumentsLoaded(false);
+    setSavingsGoalsLoaded(false);
     setSnapshotsLoaded(false);
     setCardsLoaded(false);
     setRecurringLoaded(false);
+    setOlderTransactions([]);
+    setOlderTransactionsCursor(null);
+    setHasMoreOlderTransactions(true);
+    setIsLoadingMoreTransactions(false);
 
     const qAccounts = query(collection(db, 'accounts'), where('ownerId', '==', user.uid));
     const qAssets = query(collection(db, 'assets'), where('ownerId', '==', user.uid));
@@ -416,8 +535,8 @@ export default function App() {
     const qAllTransactions = query(
       collection(db, 'transactions'),
       where('ownerId', '==', user.uid),
-      orderBy('date', 'desc'),
-      limit(100)
+      where('date', '>=', transactionsWindowStart),
+      orderBy('date', 'desc')
     );
     const qPending = query(
       collection(db, 'pending_transactions'),
@@ -434,6 +553,7 @@ export default function App() {
       collection(db, 'grocery_receipts'),
       where('ownerId', '==', user.uid)
     );
+    const qDocuments = query(collection(db, 'documents'), where('ownerId', '==', user.uid));
     const userDocRef = doc(db, 'users', user.uid);
 
     const unsubProfile = onSnapshot(
@@ -509,8 +629,14 @@ export default function App() {
 
     const unsubSavingsGoals = onSnapshot(
       qSavingsGoals,
-      (snap) => setSavingsGoals(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as SavingsGoal)),
-      (err) => handleFirestoreError(err, 'list', 'savings_goals', user, setAppError)
+      (snap) => {
+        setSavingsGoals(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as SavingsGoal));
+        setSavingsGoalsLoaded(true);
+      },
+      (err) => {
+        setSavingsGoalsLoaded(true);
+        handleFirestoreError(err, 'list', 'savings_goals', user, setAppError);
+      }
     );
 
     const unsubDebts = onSnapshot(
@@ -527,7 +653,8 @@ export default function App() {
 
     const unsubAllTransactions = onSnapshot(
       qAllTransactions,
-      (snap) => setAllTransactions(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Transaction)),
+      (snap) =>
+        setWindowTransactions(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Transaction)),
       (err) => handleFirestoreError(err, 'list', 'transactions', user, setAppError)
     );
 
@@ -574,6 +701,18 @@ export default function App() {
       (err) => handleFirestoreError(err, 'list', 'grocery_receipts', user, setAppError)
     );
 
+    const unsubDocuments = onSnapshot(
+      qDocuments,
+      (snap) => {
+        setWalletDocuments(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as WalletDocument));
+        setDocumentsLoaded(true);
+      },
+      (err) => {
+        setDocumentsLoaded(true);
+        handleFirestoreError(err, 'list', 'documents', user, setAppError);
+      }
+    );
+
     return () => {
       unsubProfile();
       unsubAccounts();
@@ -589,8 +728,45 @@ export default function App() {
       unsubBudgets();
       unsubRecurring();
       unsubGroceryReceipts();
+      unsubDocuments();
     };
-  }, [user]);
+  }, [user, transactionsWindowStart]);
+
+  const handleLoadMoreTransactions = async () => {
+    if (!user || isLoadingMoreTransactions || !hasMoreOlderTransactions) return;
+    setIsLoadingMoreTransactions(true);
+    try {
+      const page = await fetchOlderTransactionsPage(
+        user.uid,
+        transactionsWindowStart,
+        olderTransactionsCursor,
+        100
+      );
+      setOlderTransactions((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const next = [...prev];
+        for (const tx of page.transactions) {
+          if (!seen.has(tx.id)) {
+            seen.add(tx.id);
+            next.push(tx);
+          }
+        }
+        return next;
+      });
+      setOlderTransactionsCursor(page.lastDoc);
+      setHasMoreOlderTransactions(page.hasMore);
+      if (page.transactions.length === 0) {
+        showToast('No hay más transacciones anteriores para cargar.', 'info');
+      }
+    } catch (err) {
+      handleFirestoreError(err, 'list', 'transactions', user, (msg) => {
+        setAppError(msg);
+        showToast(msg, 'error');
+      });
+    } finally {
+      setIsLoadingMoreTransactions(false);
+    }
+  };
 
   // Auth Actions
   const handleLogin = async () => {
@@ -631,6 +807,39 @@ export default function App() {
       });
     } finally {
       setIsRegeneratingToken(false);
+    }
+  };
+
+  const handleSaveWalletShortcuts = async (shortcuts: WalletShortcutsConfig) => {
+    if (!user) return;
+    setAppError(null);
+    try {
+      await saveWalletShortcuts(user.uid, shortcuts);
+      showToast('Accesos rápidos de Billetera guardados.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, 'update', `users/${user.uid}`, user, (msg) => {
+        setAppError(msg);
+        showToast(msg, 'error');
+      });
+    }
+  };
+
+  const handleSaveDocument = async (
+    payload: WalletDocumentPayload,
+    existingItem?: WalletDocument | null
+  ): Promise<string | null> => {
+    if (!user) return 'Sesión no disponible.';
+    try {
+      await saveWalletDocument(user.uid, payload, existingItem);
+      closeModal();
+      showToast(existingItem ? 'Documento actualizado.' : 'Documento guardado.', 'success');
+      return null;
+    } catch (err) {
+      let msg = 'No se pudo guardar el documento.';
+      handleFirestoreError(err, 'write', 'documents', user, (m) => {
+        msg = m;
+      });
+      return msg;
     }
   };
 
@@ -779,7 +988,7 @@ export default function App() {
     if (!user) return;
     setAppError(null);
     try {
-      await markRecurringPaymentPaid(user.uid, payment, accountId, accounts);
+      await markRecurringPaymentPaid(user.uid, payment, accountId, accounts, fxRates);
       showToast(`"${payment.name}" marcado como pagado y descontado de la cuenta.`, 'success');
     } catch (err) {
       handleFirestoreError(err, 'write', 'recurring_payments', user, (msg) => {
@@ -831,7 +1040,7 @@ export default function App() {
     if (!user) return;
     setAppError(null);
     try {
-      await contributeToSavingsGoal(user.uid, goal, amount, accounts);
+      await contributeToSavingsGoal(user.uid, goal, amount, accounts, fxRates);
       showToast(
         goal.accountId
           ? `Aporte registrado en "${goal.name}" y descontado de la cuenta.`
@@ -873,7 +1082,7 @@ export default function App() {
     if (!user) return;
     setAppError(null);
     try {
-      await recordDebtPayment(user.uid, debt, amount, accountId, accounts);
+      await recordDebtPayment(user.uid, debt, amount, accountId, accounts, fxRates);
       showToast(
         debt.direction === 'i_owe'
           ? `Pago registrado en "${debt.name}" y descontado de la cuenta.`
@@ -962,8 +1171,32 @@ export default function App() {
         },
         editingItem,
         accounts,
-        cards
+        cards,
+        fxRates
       );
+      if (editingItem) {
+        setOlderTransactions((prev) =>
+          prev.some((t) => t.id === editingItem.id)
+            ? prev.map((t) =>
+                t.id === editingItem.id
+                  ? {
+                      ...t,
+                      amount: payload.amount,
+                      currency: normalizeCurrency(payload.currency),
+                      description: payload.description.slice(0, 200),
+                      category: payload.category.slice(0, 100),
+                      merchant: payload.merchant?.trim().slice(0, 100) || undefined,
+                      type: payload.type,
+                      accountId: payload.accountId,
+                      tags: payload.tags.slice(0, 10),
+                      receiptUrl: receiptUrl ?? t.receiptUrl,
+                      warranty: payload.warranty,
+                    }
+                  : t
+              )
+            : prev
+        );
+      }
       closeModal();
       showToast(editingItem ? 'Movimiento actualizado.' : 'Movimiento registrado.', 'success');
       return null;
@@ -1008,7 +1241,7 @@ export default function App() {
     if (!user) return false;
     setAppError(null);
     try {
-      await saveGroceryReceipt(user.uid, payload, file, accounts, cards);
+      await saveGroceryReceipt(user.uid, payload, file, accounts, cards, fxRates);
       showToast(
         `Ticket de ${payload.merchant} guardado y gasto registrado en Supermercado.`,
         'success'
@@ -1080,6 +1313,13 @@ export default function App() {
       onConfirm: async () => {
         try {
           await deleteRecord(collectionName, id, allTransactions, accounts, cards);
+          if (collectionName === 'transactions') {
+            setOlderTransactions((prev) => prev.filter((t) => t.id !== id));
+          }
+          if (collectionName === 'documents') {
+            setViewingDocumentPhotos((prev) => (prev?.id === id ? null : prev));
+            setFullscreenBarcodeDoc((prev) => (prev?.id === id ? null : prev));
+          }
           setConfirmDialog(null);
           closeModal();
           showToast('Registro eliminado correctamente.', 'success');
@@ -1102,7 +1342,7 @@ export default function App() {
     if (!user) return;
     setAppError(null);
     try {
-      await confirmPendingTransaction(user.uid, pending, options);
+      await confirmPendingTransaction(user.uid, pending, options, accounts, cards, fxRates);
       showToast('Movimiento confirmado y saldo actualizado.', 'success');
     } catch (err) {
       handleFirestoreError(err, 'write', 'transactions', user, (msg) => {
@@ -1211,15 +1451,28 @@ export default function App() {
         .reduce((acc, d) => acc + toPYG(d.balance, d.currency, fxRates), 0),
     [debts, fxRates]
   );
+  const totalMetasAhorro = useMemo(
+    () =>
+      savingsGoals.reduce(
+        (acc, g) => acc + toPYG(g.fundedFromAccounts || 0, g.currency, fxRates),
+        0
+      ),
+    [savingsGoals, fxRates]
+  );
   const patrimonioNeto =
-    totalCuentas + totalActivos + totalDeudasOwedToMe - totalDeuda - totalDeudasIOwe;
+    totalCuentas +
+    totalActivos +
+    totalMetasAhorro +
+    totalDeudasOwedToMe -
+    totalDeuda -
+    totalDeudasIOwe;
   const totalReservado = useMemo(
     () => envelopes.reduce((acc, curr) => acc + curr.currentAmount, 0),
     [envelopes]
   );
   const saldoLibreReal = totalCuentas - totalReservado;
 
-  // Auto-create current month's net worth snapshot once all base data is loaded
+  // Auto-upsert current month's net worth snapshot at most once per day when net worth changes
   useEffect(() => {
     if (
       !user ||
@@ -1227,21 +1480,30 @@ export default function App() {
       !cardsLoaded ||
       !assetsLoaded ||
       !debtsLoaded ||
+      !savingsGoalsLoaded ||
       !snapshotsLoaded ||
       !fxLoaded
     ) {
       return;
     }
-    const currentMonthKey = format(new Date(), 'yyyy-MM');
-    const checkKey = `${user.uid}:${currentMonthKey}`;
+    const now = new Date();
+    const todayKey = format(now, 'yyyy-MM-dd');
+    const currentMonthKey = format(now, 'yyyy-MM');
+    const roundedNetWorth = Math.round(patrimonioNeto);
+    const checkKey = `${user.uid}:${todayKey}:${roundedNetWorth}`;
     if (snapshotCheckedRef.current === checkKey) return;
 
-    const alreadyExists = netWorthSnapshots.some((s) => s.month === currentMonthKey);
+    const existingSnapshot = netWorthSnapshots.find((s) => s.month === currentMonthKey);
     snapshotCheckedRef.current = checkKey;
-    if (alreadyExists) return;
 
-    ensureCurrentMonthNetWorthSnapshot(user.uid, currentMonthKey, patrimonioNeto).catch((err) => {
-      console.error('Snapshot creation failed:', err instanceof Error ? err.message : String(err));
+    ensureCurrentMonthNetWorthSnapshot(
+      user.uid,
+      currentMonthKey,
+      roundedNetWorth,
+      existingSnapshot?.netWorth,
+      now
+    ).catch((err) => {
+      console.error('Snapshot update failed:', err instanceof Error ? err.message : String(err));
     });
   }, [
     user,
@@ -1249,6 +1511,7 @@ export default function App() {
     cardsLoaded,
     assetsLoaded,
     debtsLoaded,
+    savingsGoalsLoaded,
     snapshotsLoaded,
     fxLoaded,
     netWorthSnapshots,
@@ -1306,6 +1569,7 @@ export default function App() {
       const totalsByTag: Record<string, { income: number; expense: number; net: number }> = {};
 
       for (const t of currentMonthTransactions) {
+        if (normalizeText(t.category || '') === 'ahorro') continue;
         const cat = t.category || 'Sin categoría';
         const amountPyg = toPYG(t.amount, t.currency, fxRates);
         if (!totalsByCategory[cat]) {
@@ -1366,17 +1630,19 @@ export default function App() {
             currentBalancePYG: toPYG(c.currentBalance, c.currency, fxRates),
           };
         }),
-        budgets: budgets.map((b) => {
-          const spentThisMonth = currentMonthByCategory[b.category] || 0;
-          const usagePercent =
-            b.monthlyLimit > 0 ? Math.round((spentThisMonth / b.monthlyLimit) * 100) : 0;
-          return {
-            category: b.category,
-            monthlyLimit: b.monthlyLimit,
-            spentThisMonth,
-            usagePercent,
-          };
-        }),
+        budgets: budgets
+          .filter((b) => normalizeText(b.category || '') !== 'ahorro')
+          .map((b) => {
+            const spentThisMonth = currentMonthByCategory[b.category] || 0;
+            const usagePercent =
+              b.monthlyLimit > 0 ? Math.round((spentThisMonth / b.monthlyLimit) * 100) : 0;
+            return {
+              category: b.category,
+              monthlyLimit: b.monthlyLimit,
+              spentThisMonth,
+              usagePercent,
+            };
+          }),
         recurringPayments: recurringPayments
           .filter((rp) => rp.isActive)
           .map((rp) => ({
@@ -1436,6 +1702,7 @@ export default function App() {
         patrimonioNeto,
         totalCuentas,
         totalActivos,
+        totalMetasAhorro,
         totalDeuda,
         totalDeudasIOwe,
         totalDeudasOwedToMe,
@@ -1445,9 +1712,11 @@ export default function App() {
         previousMonthByCategory,
         currentMonthByMerchant,
         previousMonthByMerchant,
-        currentMonthTransactions: currentMonthTransactions.map((t) => ({
-          date: t.date,
-          desc: t.description,
+        currentMonthTransactions: currentMonthTransactions
+          .filter((t) => normalizeText(t.category || '') !== 'ahorro')
+          .map((t) => ({
+            date: t.date,
+            desc: t.description,
           amount: t.amount,
           currency: normalizeCurrency(t.currency),
           amountPYG: toPYG(t.amount, t.currency, fxRates),
@@ -1663,13 +1932,20 @@ export default function App() {
             onClick={() => setActiveTab('control')}
             icon={Calendar}
             label="Control"
-            badge={dueAlerts.length}
+            badge={financialDueAlertsCount}
           />
           <NavItem
             active={activeTab === 'debts'}
             onClick={() => setActiveTab('debts')}
             icon={HandCoins}
             label="Deudas"
+          />
+          <NavItem
+            active={activeTab === 'wallet'}
+            onClick={() => setActiveTab('wallet')}
+            icon={Wallet}
+            label="Billetera"
+            badge={documentDueAlertsCount}
           />
           <NavItem
             active={activeTab === 'settings'}
@@ -1757,6 +2033,12 @@ export default function App() {
                     <span className="font-light">Y PRÉSTAMOS</span>
                   </>
                 )}
+                {activeTab === 'wallet' && (
+                  <>
+                    <span className="text-indigo-400">MI</span>{' '}
+                    <span className="font-light">BILLETERA</span>
+                  </>
+                )}
                 {activeTab === 'settings' && (
                   <>
                     <span className="text-indigo-400">CONFIGU</span>
@@ -1834,6 +2116,7 @@ export default function App() {
               patrimonioNeto={patrimonioNeto}
               totalCuentas={totalCuentas}
               totalActivos={totalActivos}
+              totalMetasAhorro={totalMetasAhorro}
               totalDeuda={totalDeuda}
               totalDeudasIOwe={totalDeudasIOwe}
               totalDeudasOwedToMe={totalDeudasOwedToMe}
@@ -1849,6 +2132,15 @@ export default function App() {
               onOpenAssetModal={(asset) =>
                 setModalState({ type: 'asset', item: asset ?? null })
               }
+              favoriteDocument={favoriteDocument}
+              onOpenFavoriteDocument={(docItem) => {
+                if (docItem.barcodeValue?.trim()) {
+                  setFullscreenBarcodeDoc(docItem);
+                } else {
+                  setViewingDocumentPhotos(docItem);
+                }
+              }}
+              onOpenWallet={() => setActiveTab('wallet')}
               onOpenControl={() => setActiveTab('control')}
               onOpenDebts={() => setActiveTab('debts')}
               onOpenSupermarket={() => setActiveTab('supermarket')}
@@ -1934,6 +2226,9 @@ export default function App() {
               accounts={accounts}
               cards={cards}
               fxRates={fxRates}
+              hasMoreTransactions={hasMoreOlderTransactions}
+              isLoadingMoreTransactions={isLoadingMoreTransactions}
+              onLoadMoreTransactions={handleLoadMoreTransactions}
               onOpenTransactionModal={(tx) =>
                 setModalState({ type: 'transaction', item: tx ?? null })
               }
@@ -2013,6 +2308,28 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'wallet' && (
+            <Suspense
+              fallback={
+                <div className="py-20 text-center text-xs font-black uppercase tracking-widest text-slate-500">
+                  Cargando Billetera...
+                </div>
+              }
+            >
+              <WalletTab
+                userProfile={userProfile}
+                walletDocuments={walletDocuments}
+                onOpenDocumentModal={(docItem) =>
+                  setModalState({ type: 'document', item: docItem ?? null })
+                }
+                onViewPhotos={(docItem) => setViewingDocumentPhotos(docItem)}
+                onShowBarcode={(docItem) => setFullscreenBarcodeDoc(docItem)}
+                onOpenSettings={() => setActiveTab('settings')}
+                onNotify={showToast}
+              />
+            </Suspense>
+          )}
+
           {activeTab === 'settings' && (
             <SettingsTab
               user={user}
@@ -2023,6 +2340,7 @@ export default function App() {
               browserNotificationPermission={browserNotificationPermission}
               onToggleBrowserNotifications={handleToggleBrowserNotifications}
               onRegenerateToken={handleRegenerateRadarToken}
+              onSaveWalletShortcuts={handleSaveWalletShortcuts}
               onLogout={handleLogout}
               onNotify={showToast}
             />
@@ -2030,6 +2348,18 @@ export default function App() {
         </AnimatePresence>
 
         {/* Modals */}
+        <BarcodeFullscreenModal
+          documentItem={fullscreenBarcodeDoc}
+          onClose={() => setFullscreenBarcodeDoc(null)}
+        />
+
+        <DocumentPhotoViewerModal
+          documentItem={viewingDocumentPhotos}
+          onClose={() => setViewingDocumentPhotos(null)}
+          onEdit={(docItem) => setModalState({ type: 'document', item: docItem })}
+          onShowBarcode={(docItem) => setFullscreenBarcodeDoc(docItem)}
+        />
+
         <ReceiptViewerModal
           receiptUrl={viewingReceipt}
           onClose={() => setViewingReceipt(null)}
@@ -2123,10 +2453,18 @@ export default function App() {
           onSave={handleSaveBudget}
           onDelete={(budget) => requestDelete('budgets', budget.id, budget.category)}
         />
+
+        <DocumentModal
+          isOpen={modalState?.type === 'document'}
+          editingItem={modalState?.type === 'document' ? modalState.item : null}
+          onClose={closeModal}
+          onSave={handleSaveDocument}
+          onDelete={(docItem) => requestDelete('documents', docItem.id, docItem.title)}
+        />
       </main>
 
-      {/* Bottom Navigation Mobile (includes Control & Debts) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900/40 backdrop-blur-2xl border-t border-white/5 px-1.5 sm:px-4 py-2.5 flex items-center justify-between z-50">
+      {/* Bottom Navigation Mobile (includes Control, Debts & Wallet) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900/40 backdrop-blur-2xl border-t border-white/5 px-1 sm:px-3 py-2.5 flex items-center justify-between z-50">
         <NavIconButton
           active={activeTab === 'dashboard'}
           onClick={() => setActiveTab('dashboard')}
@@ -2152,19 +2490,26 @@ export default function App() {
           icon={HandCoins}
           label="Deudas"
         />
-        <div className="relative -top-6">
+        <NavIconButton
+          active={activeTab === 'wallet'}
+          onClick={() => setActiveTab('wallet')}
+          icon={Wallet}
+          badge={documentDueAlertsCount}
+          label="Billetera"
+        />
+        <div className="relative -top-6 shrink-0">
           <button
             type="button"
             onClick={() => setActiveTab('strategy')}
             aria-label="Estrategia IA"
             className={cn(
-              'w-12 h-12 rounded-full flex items-center justify-center shadow-2xl transition-all active:scale-90',
+              'w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shadow-2xl transition-all active:scale-90',
               activeTab === 'strategy'
                 ? 'bg-indigo-600 text-white shadow-indigo-500/40'
                 : 'bg-slate-900 text-slate-400 border border-white/10 backdrop-blur-xl'
             )}
           >
-            <BrainCircuit size={24} />
+            <BrainCircuit size={22} />
           </button>
         </div>
         <NavIconButton
@@ -2183,7 +2528,7 @@ export default function App() {
           active={activeTab === 'control'}
           onClick={() => setActiveTab('control')}
           icon={Calendar}
-          badge={dueAlerts.length}
+          badge={financialDueAlertsCount}
           label="Control"
         />
         <NavIconButton

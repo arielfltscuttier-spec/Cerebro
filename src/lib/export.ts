@@ -326,8 +326,9 @@ export async function exportMonthlyPdfReport(
     if (isIncome) {
       totalIncomePYG += absPYG;
     } else {
-      totalExpensePYG += absPYG;
       const cat = tx.category || 'Varios';
+      if (cat.trim().toLowerCase() === 'ahorro') continue;
+      totalExpensePYG += absPYG;
       if (!byCategory[cat]) byCategory[cat] = { expensePYG: 0, count: 0 };
       byCategory[cat].expensePYG += absPYG;
       byCategory[cat].count += 1;
@@ -497,6 +498,7 @@ const BACKUP_COLLECTIONS = [
   'savings_goals',
   'debts',
   'grocery_receipts',
+  'documents',
 ] as const;
 
 export async function downloadJsonBackup(uid: string): Promise<number> {

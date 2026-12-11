@@ -69,6 +69,39 @@ export function toPYG(
   return safe;
 }
 
+export function convertAmount(
+  amount: number,
+  from: CurrencyCode | undefined,
+  to: CurrencyCode | undefined,
+  rates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES
+): number {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const fromCur = normalizeCurrency(from);
+  const toCur = normalizeCurrency(to);
+  if (fromCur === toCur) return safe;
+
+  const amountInPYG = toPYG(safe, fromCur, rates);
+  if (amountInPYG === 0) return 0;
+
+  const sign = amountInPYG < 0 ? -1 : 1;
+  const absPYG = Math.abs(amountInPYG);
+
+  if (toCur === 'PYG') {
+    return sign * Math.round(absPYG);
+  }
+
+  const targetRate =
+    toCur === 'USD'
+      ? Number.isFinite(rates.USD) && rates.USD > 0
+        ? rates.USD
+        : DEFAULT_FX_RATES.USD
+      : Number.isFinite(rates.BRL) && rates.BRL > 0
+        ? rates.BRL
+        : DEFAULT_FX_RATES.BRL;
+
+  return sign * (Math.round((absPYG / targetRate) * 100) / 100);
+}
+
 export function parseStrictAmount(
   raw: FormDataEntryValue | string | null,
   options: { allowZero?: boolean; allowNegative?: boolean } = {}

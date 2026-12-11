@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { Calendar, Check, Gauge, Plus, ShieldCheck, Target, Wallet } from 'lucide-react';
 import { differenceInCalendarDays, format, parseISO, startOfDay } from 'date-fns';
 import type { Account, Budget, Envelope, FxRates, SavingsGoal, Transaction } from '../../types';
-import { getMonthlyExpensesByCategory } from '../../lib/alerts';
+import { getMonthlyExpensesByCategory, normalizeText } from '../../lib/alerts';
 import {
   cn,
   formatGs,
@@ -63,11 +63,13 @@ export const EnvelopesTab: React.FC<EnvelopesTabProps> = ({
 
   const sortedBudgets = useMemo(
     () =>
-      [...budgets].sort((a, b) => {
-        const pctA = a.monthlyLimit > 0 ? (spentByCategory[a.category] || 0) / a.monthlyLimit : 0;
-        const pctB = b.monthlyLimit > 0 ? (spentByCategory[b.category] || 0) / b.monthlyLimit : 0;
-        return pctB - pctA;
-      }),
+      budgets
+        .filter((b) => normalizeText(b.category || '') !== 'ahorro')
+        .sort((a, b) => {
+          const pctA = a.monthlyLimit > 0 ? (spentByCategory[a.category] || 0) / a.monthlyLimit : 0;
+          const pctB = b.monthlyLimit > 0 ? (spentByCategory[b.category] || 0) / b.monthlyLimit : 0;
+          return pctB - pctA;
+        }),
     [budgets, spentByCategory]
   );
 

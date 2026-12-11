@@ -15,6 +15,7 @@ import type {
   FxRates,
   RecurringPayment,
   Transaction,
+  WalletDocument,
 } from '../types';
 import {
   currentMonthDueDate,
@@ -24,15 +25,16 @@ import {
   normalizeCurrency,
   toPYG,
 } from './format';
+import { DOCUMENT_TYPE_LABELS } from './wallet';
 
 export type DueAlertSeverity = 'overdue' | 'urgent' | 'upcoming';
 
 export interface DueAlert {
   id: string;
-  kind: 'card' | 'recurring' | 'debt';
+  kind: 'card' | 'recurring' | 'debt' | 'document';
   sourceId: string;
   title: string;
-  amount: number; // in PYG
+  amount: number; // in PYG (0 for documents)
   originalAmount?: number;
   currency?: CurrencyCode;
   dueDate: Date;
@@ -104,6 +106,7 @@ export function getMonthlyExpensesByCategory(
   const totals: Record<string, number> = {};
   for (const tx of transactions) {
     if (tx.type !== 'expense' && tx.amount >= 0) continue;
+    if (normalizeText(tx.category || '') === 'ahorro') continue;
     try {
       const d = parseISO(tx.date);
       if (d.getFullYear() !== year || d.getMonth() !== month) continue;
@@ -125,6 +128,7 @@ export function getMonthlyExpensesByMerchant(
   const totals: Record<string, number> = {};
   for (const tx of transactions) {
     if (tx.type !== 'expense' && tx.amount >= 0) continue;
+    if (normalizeText(tx.category || '') === 'ahorro') continue;
     try {
       const d = parseISO(tx.date);
       if (d.getFullYear() !== year || d.getMonth() !== month) continue;
@@ -153,6 +157,7 @@ export function getBudgetAlerts(
 
   const alerts: BudgetAlert[] = [];
   for (const budget of budgets) {
+    if (normalizeText(budget.category || '') === 'ahorro') continue;
     if (!budget.monthlyLimit || budget.monthlyLimit <= 0) continue;
     const spent = spentByCategory[budget.category] || 0;
     const percent = (spent / budget.monthlyLimit) * 100;
@@ -273,7 +278,8 @@ export function getDueAlerts(
   recurringPayments: RecurringPayment[],
   rates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES,
   referenceDate: Date = new Date(),
-  debts: Debt[] = []
+  debts: Debt[] = [],
+  walletDocuments: WalletDocument[] = []
 ): DueAlert[] {
   const today = startOfDay(referenceDate);
   const currentMonthKey = format(today, 'yyyy-MM');
@@ -411,6 +417,34 @@ export function getDueAlerts(
     }
   }
 
+  for (const docItem of walletDocuments) {
+    if (!docItem.expiryDate || !/^\d{4}-\d{2}-\d{2}$/.test(docItem.expiryDate)) continue;
+    try {
+      const due = startOfDay(parseISO(docItem.expiryDate));
+      if (Number.isNaN(due.getTime())) continue;
+      const daysUntil = differenceInCalendarDays(due, today);
+      if (daysUntil <= 30) {
+        const docSeverity: DueAlertSeverity =
+          daysUntil < 0 ? 'overdue' : daysUntil <= 7 ? 'urgent' : 'upcoming';
+        const typeLabel = DOCUMENT_TYPE_LABELS[docItem.type] || 'Documento';
+        alerts.push({
+          id: `document:${docItem.id}`,
+          kind: 'document',
+          sourceId: docItem.id,
+          title: docItem.title,
+          amount: 0,
+          dueDate: due,
+          dueDateStr: docItem.expiryDate,
+          daysUntil,
+          severity: docSeverity,
+          subtitle: `${typeLabel} · ${docItem.holderName}`,
+        });
+      }
+    } catch {
+      // Ignore malformed expiryDate
+    }
+  }
+
   return alerts.sort((a, b) => a.daysUntil - b.daysUntil);
 }
 
@@ -464,7 +498,10 @@ export function notifyTodayAndTomorrowDues(
     const when = item.daysUntil === 0 ? 'Vence hoy' : 'Vence mañana';
     try {
       new Notification(`${when}: ${item.title}`, {
-        body: `${formatGs(item.amount)} · ${item.subtitle}`,
+        body:
+          item.kind === 'document'
+            ? item.subtitle
+            : `${formatGs(item.amount)} · ${item.subtitle}`,
       });
       sent += 1;
     } catch {
