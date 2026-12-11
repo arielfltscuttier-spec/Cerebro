@@ -340,15 +340,6 @@ export async function saveWalletDocument(
   return docId;
 }
 
-export async function deleteWalletDocument(documentItem: WalletDocument): Promise<void> {
-  const pathsToDelete = [documentItem.frontPath, documentItem.backPath].filter(
-    (p): p is string => Boolean(p && p.startsWith('documents/'))
-  );
-
-  await Promise.all(pathsToDelete.map((p) => deleteStoragePathIfExists(p)));
-  await deleteDoc(doc(db, 'documents', documentItem.id));
-}
-
 export async function loadSampleUserData(uid: string): Promise<boolean> {
   const existingAccounts = await getDocs(
     query(collection(db, 'accounts'), where('ownerId', '==', uid), limit(1))
