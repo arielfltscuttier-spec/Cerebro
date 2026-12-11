@@ -14,14 +14,17 @@ service cloud.firestore {
     function incoming() { return request.resource.data; }
     function existing() { return resource.data; }
 
+    function isValidCurrency(c) { return c in ['PYG', 'USD', 'BRL']; }
+
     // --- Validation Blueprints ---
 
     function isValidAccount(data) {
       return data.keys().hasAll(['name', 'balance', 'type', 'ownerId']) 
-          && data.keys().size() == 4
+          && data.keys().hasOnly(['name', 'balance', 'type', 'currency', 'ownerId'])
           && data.name is string && data.name.size() <= 100
           && data.balance is number
           && data.type in ['bank', 'savings', 'wallet', 'cash']
+          && (!('currency' in data) || isValidCurrency(data.currency))
           && data.ownerId == request.auth.uid;
     }
 
@@ -36,11 +39,12 @@ service cloud.firestore {
 
     function isValidTransaction(data) {
       return data.keys().hasAll(['amount', 'description', 'category', 'date', 'type', 'accountId', 'ownerId'])
-          && data.keys().hasOnly(['amount', 'description', 'category', 'merchant', 'date', 'type', 'accountId', 'ownerId', 'tags', 'receiptUrl', 'warranty', 'confirmedAt'])
+          && data.keys().hasOnly(['amount', 'description', 'category', 'merchant', 'currency', 'date', 'type', 'accountId', 'ownerId', 'tags', 'receiptUrl', 'warranty', 'confirmedAt'])
           && data.amount is number
           && data.description is string && data.description.size() <= 200
           && data.category is string && data.category.size() <= 100
           && (!('merchant' in data) || (data.merchant is string && data.merchant.size() <= 100))
+          && (!('currency' in data) || isValidCurrency(data.currency))
           && data.date is string && data.date.size() <= 32
           && data.type in ['income', 'expense']
           && data.accountId is string && data.accountId.size() <= 128
@@ -75,11 +79,12 @@ service cloud.firestore {
 
     function isValidCard(data) {
       return data.keys().hasAll(['name', 'dueDate', 'limit', 'currentBalance', 'ownerId'])
-          && data.keys().hasOnly(['name', 'dueDate', 'limit', 'currentBalance', 'ownerId', 'closingDay', 'dueDay'])
+          && data.keys().hasOnly(['name', 'dueDate', 'limit', 'currentBalance', 'currency', 'ownerId', 'closingDay', 'dueDay'])
           && data.name is string && data.name.size() <= 100
           && data.dueDate is string
           && data.limit is number
           && data.currentBalance is number
+          && (!('currency' in data) || isValidCurrency(data.currency))
           && data.ownerId == request.auth.uid
           && (!('closingDay' in data) || (data.closingDay is int && data.closingDay >= 1 && data.closingDay <= 31))
           && (!('dueDay' in data) || (data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31));
@@ -87,11 +92,12 @@ service cloud.firestore {
 
     function isValidRecurringPayment(data) {
       return data.keys().hasAll(['name', 'amount', 'dueDay', 'category', 'isActive', 'ownerId'])
-          && data.keys().hasOnly(['name', 'amount', 'dueDay', 'category', 'accountId', 'isActive', 'lastPaidMonth', 'ownerId'])
+          && data.keys().hasOnly(['name', 'amount', 'dueDay', 'category', 'currency', 'accountId', 'isActive', 'lastPaidMonth', 'ownerId'])
           && data.name is string && data.name.size() > 0 && data.name.size() <= 100
           && data.amount is number && data.amount > 0
           && data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31
           && data.category is string && data.category.size() > 0 && data.category.size() <= 100
+          && (!('currency' in data) || isValidCurrency(data.currency))
           && data.isActive is bool
           && data.ownerId == request.auth.uid
           && (!('accountId' in data) || (
@@ -117,6 +123,73 @@ service cloud.firestore {
           && data.keys().hasOnly(['category', 'monthlyLimit', 'ownerId'])
           && data.category is string && data.category.size() > 0 && data.category.size() <= 100
           && data.monthlyLimit is number && data.monthlyLimit > 0
+          && data.ownerId == request.auth.uid;
+    }
+
+    function isValidAsset(data) {
+      return data.keys().hasAll(['name', 'type', 'value', 'currency', 'ownerId'])
+          && data.keys().hasOnly(['name', 'type', 'value', 'currency', 'ownerId'])
+          && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+          && data.type in ['investment', 'property', 'vehicle', 'other']
+          && data.value is number && data.value >= 0
+          && isValidCurrency(data.currency)
+          && data.ownerId == request.auth.uid;
+    }
+
+    function isValidNetWorthSnapshot(data) {
+      return data.keys().hasAll(['month', 'netWorth', 'ownerId'])
+          && data.keys().hasOnly(['month', 'netWorth', 'ownerId'])
+          && data.month is string && data.month.matches('^[0-9]{4}-[0-9]{2}$')
+          && data.netWorth is number
+          && data.ownerId == request.auth.uid;
+    }
+
+    function isValidSavingsGoal(data) {
+      return data.keys().hasAll(['name', 'targetAmount', 'currentAmount', 'currency', 'targetDate', 'ownerId'])
+          && data.keys().hasOnly(['name', 'targetAmount', 'currentAmount', 'currency', 'targetDate', 'accountId', 'ownerId'])
+          && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+          && data.targetAmount is number && data.targetAmount > 0
+          && data.currentAmount is number && data.currentAmount >= 0
+          && isValidCurrency(data.currency)
+          && data.targetDate is string && data.targetDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && data.ownerId == request.auth.uid
+          && (!('accountId' in data) || (
+            data.accountId is string && data.accountId.size() <= 128
+            && exists(/databases/$(database)/documents/accounts/$(data.accountId))
+            && get(/databases/$(database)/documents/accounts/$(data.accountId)).data.ownerId == request.auth.uid
+          ));
+    }
+
+    function isValidDebt(data) {
+      return data.keys().hasAll(['name', 'direction', 'counterparty', 'principal', 'balance', 'currency', 'ownerId'])
+          && data.keys().hasOnly(['name', 'direction', 'counterparty', 'principal', 'balance', 'currency', 'interestRate', 'installmentAmount', 'installmentsTotal', 'installmentsPaid', 'dueDay', 'notes', 'lastPaidMonth', 'ownerId'])
+          && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+          && data.direction in ['i_owe', 'owed_to_me']
+          && data.counterparty is string && data.counterparty.size() > 0 && data.counterparty.size() <= 100
+          && data.principal is number && data.principal > 0
+          && data.balance is number && data.balance >= 0
+          && isValidCurrency(data.currency)
+          && data.ownerId == request.auth.uid
+          && (!('interestRate' in data) || (data.interestRate is number && data.interestRate >= 0 && data.interestRate <= 1000))
+          && (!('installmentAmount' in data) || (data.installmentAmount is number && data.installmentAmount > 0))
+          && (!('installmentsTotal' in data) || (data.installmentsTotal is int && data.installmentsTotal >= 1 && data.installmentsTotal <= 600))
+          && (!('installmentsPaid' in data) || (data.installmentsPaid is int && data.installmentsPaid >= 0 && data.installmentsPaid <= 600))
+          && (!('dueDay' in data) || (data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31))
+          && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+          && (!('lastPaidMonth' in data) || (data.lastPaidMonth is string && data.lastPaidMonth.matches('^[0-9]{4}-[0-9]{2}$')));
+    }
+
+    function isValidGroceryReceipt(data) {
+      return data.keys().hasAll(['merchant', 'date', 'total', 'currency', 'items', 'receiptUrl', 'transactionId', 'ownerId'])
+          && data.keys().hasOnly(['merchant', 'date', 'total', 'currency', 'items', 'receiptUrl', 'transactionId', 'ownerId'])
+          && data.merchant is string && data.merchant.size() > 0 && data.merchant.size() <= 100
+          && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && data.total is number && data.total >= 0
+          && isValidCurrency(data.currency)
+          && data.items is list && data.items.size() <= 200
+          && (data.items.size() == 0 || data.items[0] is map)
+          && data.receiptUrl is string && data.receiptUrl.size() <= 500
+          && data.transactionId is string && data.transactionId.size() > 0 && data.transactionId.size() <= 128
           && data.ownerId == request.auth.uid;
     }
 
@@ -156,7 +229,7 @@ service cloud.firestore {
                     && (
                       isValidAccount(incoming()) 
                       && incoming().ownerId == existing().ownerId
-                      && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'balance', 'type'])
+                      && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'balance', 'type', 'currency'])
                     );
       allow delete: if isValidId(accId) && isOwner(existing().ownerId);
     }
@@ -168,7 +241,7 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(txId) && isOwner(existing().ownerId)
                     && isValidTransaction(incoming())
                     && incoming().ownerId == existing().ownerId
-                    && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'description', 'category', 'merchant', 'type', 'accountId', 'tags', 'receiptUrl', 'warranty']);
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'description', 'category', 'merchant', 'currency', 'type', 'accountId', 'tags', 'receiptUrl', 'warranty']);
       allow delete: if isValidId(txId) && isOwner(existing().ownerId);
     }
 
@@ -237,6 +310,56 @@ service cloud.firestore {
                     && incoming().ownerId == existing().ownerId
                     && isValidBudget(incoming());
       allow delete: if isValidId(bId) && isOwner(existing().ownerId);
+    }
+
+    match /assets/{assetId} {
+      allow get: if isValidId(assetId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(assetId) && isValidAsset(incoming());
+      allow update: if isVerified() && isValidId(assetId) && isOwner(existing().ownerId)
+                    && incoming().ownerId == existing().ownerId
+                    && isValidAsset(incoming());
+      allow delete: if isValidId(assetId) && isOwner(existing().ownerId);
+    }
+
+    match /net_worth_snapshots/{snapId} {
+      allow get: if isValidId(snapId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(snapId) && isValidNetWorthSnapshot(incoming());
+      allow update: if isVerified() && isValidId(snapId) && isOwner(existing().ownerId)
+                    && incoming().ownerId == existing().ownerId
+                    && isValidNetWorthSnapshot(incoming());
+      allow delete: if isValidId(snapId) && isOwner(existing().ownerId);
+    }
+
+    match /savings_goals/{goalId} {
+      allow get: if isValidId(goalId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(goalId) && isValidSavingsGoal(incoming());
+      allow update: if isVerified() && isValidId(goalId) && isOwner(existing().ownerId)
+                    && incoming().ownerId == existing().ownerId
+                    && isValidSavingsGoal(incoming());
+      allow delete: if isValidId(goalId) && isOwner(existing().ownerId);
+    }
+
+    match /debts/{debtId} {
+      allow get: if isValidId(debtId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(debtId) && isValidDebt(incoming());
+      allow update: if isVerified() && isValidId(debtId) && isOwner(existing().ownerId)
+                    && incoming().ownerId == existing().ownerId
+                    && isValidDebt(incoming());
+      allow delete: if isValidId(debtId) && isOwner(existing().ownerId);
+    }
+
+    match /grocery_receipts/{receiptId} {
+      allow get: if isValidId(receiptId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(receiptId) && isValidGroceryReceipt(incoming());
+      allow update: if isVerified() && isValidId(receiptId) && isOwner(existing().ownerId)
+                    && incoming().ownerId == existing().ownerId
+                    && isValidGroceryReceipt(incoming());
+      allow delete: if isValidId(receiptId) && isOwner(existing().ownerId);
     }
   }
 }

@@ -1,19 +1,72 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { differenceInCalendarDays, isValid, parseISO, startOfDay } from 'date-fns';
-import type { Card } from '../types';
+import type { Card, CurrencyCode, FxRates } from '../types';
+
+export const CURRENCIES: readonly CurrencyCode[] = ['PYG', 'USD', 'BRL'] as const;
+
+export const DEFAULT_FX_RATES: FxRates = {
+  USD: 7800,
+  BRL: 1350,
+  updatedAt: '',
+};
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
+}
+
+export function normalizeCurrency(currency?: string | null): CurrencyCode {
+  if (currency === 'USD' || currency === 'BRL') return currency;
+  return 'PYG';
 }
 
 const pyCurrencyFormatter = new Intl.NumberFormat('es-PY', {
   maximumFractionDigits: 0,
 });
 
+const usdCurrencyFormatter = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+const brlCurrencyFormatter = new Intl.NumberFormat('pt-BR', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 export function formatGs(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
   return `Gs ${pyCurrencyFormatter.format(safe)}`;
+}
+
+export function formatMoney(amount: number, currency: CurrencyCode = 'PYG'): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const cur = normalizeCurrency(currency);
+  if (cur === 'USD') {
+    return `US$ ${usdCurrencyFormatter.format(safe)}`;
+  }
+  if (cur === 'BRL') {
+    return `R$ ${brlCurrencyFormatter.format(safe)}`;
+  }
+  return formatGs(safe);
+}
+
+export function toPYG(
+  amount: number,
+  currency: CurrencyCode | undefined,
+  rates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES
+): number {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const cur = normalizeCurrency(currency);
+  if (cur === 'USD') {
+    const rate = Number.isFinite(rates.USD) && rates.USD > 0 ? rates.USD : DEFAULT_FX_RATES.USD;
+    return safe * rate;
+  }
+  if (cur === 'BRL') {
+    const rate = Number.isFinite(rates.BRL) && rates.BRL > 0 ? rates.BRL : DEFAULT_FX_RATES.BRL;
+    return safe * rate;
+  }
+  return safe;
 }
 
 export function parseStrictAmount(

@@ -4,10 +4,13 @@ import {
   AlertCircle,
   Banknote,
   Bell,
+  Briefcase,
   Calendar,
+  Car,
   ChevronRight,
   CreditCard,
   Gauge,
+  Home,
   Lightbulb,
   PiggyBank,
   Plus,
@@ -18,7 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { differenceInCalendarDays, format, parseISO, startOfDay, subMonths } from 'date-fns';
-import type { Account, Benefit, Card, Transaction } from '../../types';
+import type { Account, Asset, Benefit, Card, FxRates, NetWorthSnapshot, Transaction } from '../../types';
 import {
   doesBenefitApplyToday,
   normalizeText,
@@ -26,7 +29,9 @@ import {
   type DailyTip,
   type DueAlert,
 } from '../../lib/alerts';
-import { cn, formatGs, nextDueDate } from '../../lib/format';
+import type { DetectedSubscription } from '../../lib/subscriptions';
+import type { EndOfMonthProjection } from '../../lib/projection';
+import { cn, formatGs, formatMoney, nextDueDate, normalizeCurrency, toPYG } from '../../lib/format';
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
 
@@ -34,22 +39,33 @@ const DashboardChart = lazy(() => import('./DashboardChart'));
 
 interface DashboardTabProps {
   accounts: Account[];
+  assets: Asset[];
   cards: Card[];
+  netWorthSnapshots: NetWorthSnapshot[];
+  fxRates: FxRates;
   dueAlerts: DueAlert[];
   budgetAlerts: BudgetAlert[];
+  subscriptionAlerts: DetectedSubscription[];
+  endOfMonthProjection: EndOfMonthProjection;
   dailyTip: DailyTip;
   allTransactions: Transaction[];
   recentTransactions: Transaction[];
   benefits: Benefit[];
-  totalPatrimonio: number;
+  patrimonioNeto: number;
+  totalCuentas: number;
+  totalActivos: number;
   totalDeuda: number;
+  totalDeudasIOwe: number;
+  totalDeudasOwedToMe: number;
   saldoLibreReal: number;
   accountsLoaded: boolean;
   sampleDataLoaded: boolean;
   isLoadingSampleData: boolean;
   onLoadSampleData: () => void;
   onOpenAccountModal: (account?: Account | null) => void;
+  onOpenAssetModal: (asset?: Asset | null) => void;
   onOpenControl: () => void;
+  onOpenDebts: () => void;
   onOpenSupermarket: () => void;
   onOpenEnvelopes: () => void;
   onOpenRadar: () => void;
@@ -68,22 +84,33 @@ function formatDueCountdown(daysUntil: number): string {
 
 export const DashboardTab: React.FC<DashboardTabProps> = ({
   accounts,
+  assets,
   cards,
+  netWorthSnapshots,
+  fxRates,
   dueAlerts,
   budgetAlerts,
+  subscriptionAlerts,
+  endOfMonthProjection,
   dailyTip,
   allTransactions,
   recentTransactions,
   benefits,
-  totalPatrimonio,
+  patrimonioNeto,
+  totalCuentas,
+  totalActivos,
   totalDeuda,
+  totalDeudasIOwe,
+  totalDeudasOwedToMe,
   saldoLibreReal,
   accountsLoaded,
   sampleDataLoaded,
   isLoadingSampleData,
   onLoadSampleData,
   onOpenAccountModal,
+  onOpenAssetModal,
   onOpenControl,
+  onOpenDebts,
   onOpenSupermarket,
   onOpenEnvelopes,
   onOpenRadar,
@@ -114,7 +141,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       if (normalizeText(tx.category || '') !== 'supermercado') continue;
       try {
         const d = parseISO(tx.date);
-        const abs = Math.abs(tx.amount);
+        const abs = toPYG(Math.abs(tx.amount), tx.currency, fxRates);
         if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) {
           currentTotal += abs;
           count += 1;
@@ -129,9 +156,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     const diffPct =
       prevTotal > 0 ? Math.round(((currentTotal - prevTotal) / prevTotal) * 100) : null;
     return { currentTotal, prevTotal, diffPct, count };
-  }, [allTransactions]);
+  }, [allTransactions, fxRates]);
 
-  const totalAlertsCount = dueAlerts.length + budgetAlerts.length;
+  const totalAlertsCount =
+    dueAlerts.length + budgetAlerts.length + subscriptionAlerts.length;
 
   const handleTipAction = () => {
     switch (dailyTip.actionTarget) {
@@ -188,7 +216,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   Ver Presupuestos
                 </Button>
               )}
-              {dueAlerts.length > 0 && (
+              {(dueAlerts.length > 0 || subscriptionAlerts.length > 0) && (
                 <Button
                   variant="ghost"
                   onClick={onOpenControl}
@@ -204,7 +232,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             {dueAlerts.map((alert) => (
               <div
                 key={alert.id}
-                onClick={onOpenControl}
+                onClick={alert.kind === 'debt' ? onOpenDebts : onOpenControl}
                 className={cn(
                   'cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-2xl border transition-all',
                   alert.severity === 'overdue' &&
@@ -248,7 +276,16 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   >
                     {formatDueCountdown(alert.daysUntil)}
                   </span>
-                  <span className="text-xs font-black text-white">{formatGs(alert.amount)}</span>
+                  <span className="text-xs font-black text-white text-right">
+                    {formatGs(alert.amount)}
+                    {alert.currency &&
+                      alert.currency !== 'PYG' &&
+                      alert.originalAmount !== undefined && (
+                        <span className="ml-1.5 text-[10px] font-bold text-slate-400">
+                          ({formatMoney(alert.originalAmount, alert.currency)})
+                        </span>
+                      )}
+                  </span>
                 </div>
               </div>
             ))}
@@ -297,6 +334,34 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 </div>
               </div>
             ))}
+
+            {subscriptionAlerts.map((sub) => (
+              <div
+                key={sub.id}
+                onClick={onOpenControl}
+                className="cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-2xl border bg-rose-500/10 border-rose-500/25 hover:border-rose-500/40 transition-all"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <TrendingUp size={16} className="shrink-0 text-rose-400" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-white tracking-tight truncate">
+                      {sub.name} subió de {formatGs(sub.previousAmountPYG)} a{' '}
+                      {formatGs(sub.monthlyAmountPYG)}
+                    </p>
+                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
+                      Suscripción detectada · Costo anual {formatGs(sub.annualTotalPYG)}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                  {sub.priceIncreasePct !== null && (
+                    <span className="text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border bg-rose-500/15 text-rose-300 border-rose-500/30">
+                      +{sub.priceIncreasePct}%
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         </CardWrapper>
       )}
@@ -335,22 +400,72 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       )}
 
       {/* Stats Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <CardWrapper className="bg-slate-900/60 border-white/5 shadow-indigo-500/5 overflow-hidden relative group">
           <div className="absolute -top-10 -right-10 w-40 h-40 bg-indigo-500/10 rounded-full blur-3xl group-hover:scale-110 transition-transform duration-700" />
           <div className="flex items-center gap-2 mb-2">
             <div className="w-1 h-3 bg-indigo-500 rounded-full" />
             <p className="text-slate-500 text-[10px] font-black uppercase tracking-widest">
-              Patrimonio <span className="font-light">Total</span>
+              Patrimonio <span className="font-light">Neto</span>
             </p>
           </div>
-          <h3 className="text-3xl font-black text-white mb-4 tracking-tight">
-            {formatGs(totalPatrimonio)}
+          <h3 className="text-2xl xl:text-3xl font-black text-white mb-3 tracking-tight">
+            {formatGs(patrimonioNeto)}
           </h3>
+          <p className="text-[10px] text-slate-400 font-bold mb-3 leading-relaxed">
+            Cuentas {formatGs(totalCuentas)}
+            {totalActivos > 0 ? ` + Activos ${formatGs(totalActivos)}` : ''}
+            {totalDeudasOwedToMe > 0 ? ` + Por cobrar ${formatGs(totalDeudasOwedToMe)}` : ''}
+            {totalDeuda > 0 ? ` − Tarjetas ${formatGs(totalDeuda)}` : ''}
+            {totalDeudasIOwe > 0 ? ` − Deudas ${formatGs(totalDeudasIOwe)}` : ''}
+          </p>
           <div className="flex items-center gap-2 text-indigo-400 text-[10px] font-black uppercase tracking-[0.15em] bg-white/5 px-3 py-1.5 rounded-xl border border-white/5 backdrop-blur-md">
-            <Zap size={14} className="fill-indigo-400" />
-            <span>Libre Real: {formatGs(saldoLibreReal)}</span>
+            <Zap size={14} className="fill-indigo-400 shrink-0" />
+            <span className="truncate">Libre Real: {formatGs(saldoLibreReal)}</span>
           </div>
+        </CardWrapper>
+
+        <CardWrapper
+          className={cn(
+            'overflow-hidden relative group',
+            endOfMonthProjection.projectedBalancePYG < 0
+              ? 'bg-rose-500/5 border-rose-500/25 shadow-rose-500/10'
+              : 'bg-slate-900/60 border-white/5 shadow-emerald-500/5'
+          )}
+        >
+          <div className="flex items-center gap-2 mb-2">
+            <div
+              className={cn(
+                'w-1 h-3 rounded-full',
+                endOfMonthProjection.projectedBalancePYG < 0 ? 'bg-rose-500' : 'bg-emerald-500'
+              )}
+            />
+            <p className="text-slate-500 text-[10px] font-black uppercase tracking-widest">
+              Fin de <span className="font-light">mes</span>
+            </p>
+          </div>
+          <h3
+            className={cn(
+              'text-2xl xl:text-3xl font-black mb-2 tracking-tight',
+              endOfMonthProjection.projectedBalancePYG < 0 ? 'text-rose-400' : 'text-white'
+            )}
+          >
+            {formatGs(endOfMonthProjection.projectedBalancePYG)}
+          </h3>
+          <p
+            className={cn(
+              'text-xs font-bold leading-snug mb-2',
+              endOfMonthProjection.projectedBalancePYG < 0 ? 'text-rose-300' : 'text-emerald-400'
+            )}
+          >
+            Con este ritmo te quedan {formatGs(endOfMonthProjection.projectedBalancePYG)} el día{' '}
+            {endOfMonthProjection.lastDayOfMonth}
+          </p>
+          <p className="text-[10px] text-slate-400 font-bold leading-relaxed">
+            Gasto variable prom.: {formatGs(endOfMonthProjection.dailyVariableAvgPYG)}/día · Faltan{' '}
+            {endOfMonthProjection.daysRemaining}{' '}
+            {endOfMonthProjection.daysRemaining === 1 ? 'día' : 'días'}
+          </p>
         </CardWrapper>
 
         <CardWrapper className="bg-slate-900/60 border-white/5">
@@ -360,12 +475,17 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               Deuda <span className="font-light">Exigible</span>
             </p>
           </div>
-          <h3 className="text-3xl font-black text-rose-500 mb-4 tracking-tight">
-            {formatGs(totalDeuda)}
+          <h3 className="text-2xl xl:text-3xl font-black text-rose-500 mb-3 tracking-tight">
+            {formatGs(totalDeuda + totalDeudasIOwe)}
           </h3>
+          {totalDeudasIOwe > 0 && (
+            <p className="text-[10px] text-slate-400 font-bold mb-2">
+              Tarjetas {formatGs(totalDeuda)} · Préstamos {formatGs(totalDeudasIOwe)}
+            </p>
+          )}
           <div className="flex items-center gap-2 text-rose-400/80 text-[10px] font-black uppercase tracking-[0.1em]">
-            <AlertCircle size={14} />
-            <span>
+            <AlertCircle size={14} className="shrink-0" />
+            <span className="truncate">
               {nearestCardDue && nearestCardDays !== null
                 ? `${nearestCardDue.card.name}: ${format(nearestCardDue.due, 'dd/MM')} (${formatDueCountdown(nearestCardDays)})`
                 : 'Sin vencimientos de tarjeta'}
@@ -381,8 +501,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               Capacidad <span className="font-light">Ocio</span>
             </p>
           </div>
-          <h3 className="text-3xl font-black text-emerald-400 mb-4 tracking-tight">
-            {formatGs(totalPatrimonio * 0.1)}
+          <h3 className="text-2xl xl:text-3xl font-black text-emerald-400 mb-4 tracking-tight">
+            {formatGs(Math.max(patrimonioNeto, 0) * 0.1)}
           </h3>
           <div className="w-full bg-white/5 h-1.5 rounded-full overflow-hidden border border-white/5">
             <div className="bg-emerald-500 h-full w-[10%] shadow-[0_0_15px_rgba(16,185,129,0.4)]" />
@@ -505,53 +625,65 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </Button>
           </div>
           <div className="space-y-3">
-            {accounts.map((acc) => (
-              <div
-                key={acc.id}
-                onClick={() => onOpenAccountModal(acc)}
-                className="flex items-center justify-between p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] hover:bg-white/[0.05] hover:border-indigo-500/30 transition-all cursor-pointer group"
-              >
-                <div className="flex items-center gap-4">
-                  <div
-                    className={cn(
-                      'p-2.5 rounded-xl transition-all shadow-xl group-hover:scale-110',
-                      acc.type === 'bank'
-                        ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
-                        : acc.type === 'savings'
-                          ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                          : acc.type === 'cash'
-                            ? 'bg-teal-500/10 text-teal-400 border border-teal-500/20'
-                            : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                    )}
-                  >
-                    {acc.type === 'bank' ? (
-                      <Wallet size={18} />
-                    ) : acc.type === 'savings' ? (
-                      <PiggyBank size={18} />
-                    ) : acc.type === 'cash' ? (
-                      <Banknote size={18} />
-                    ) : (
-                      <CreditCard size={18} />
-                    )}
-                  </div>
-                  <div>
-                    <p className="font-black text-white group-hover:text-indigo-400 transition-colors uppercase text-[11px] tracking-widest">
-                      {acc.name}
-                    </p>
-                    <p className="text-[9px] text-slate-500 uppercase font-bold tracking-tighter">
-                      {acc.type === 'cash'
-                        ? 'Efectivo / Caja'
-                        : acc.type === 'bank'
-                          ? 'Banco'
+            {accounts.map((acc) => {
+              const cur = normalizeCurrency(acc.currency);
+              const pygAmount = toPYG(acc.balance, cur, fxRates);
+              return (
+                <div
+                  key={acc.id}
+                  onClick={() => onOpenAccountModal(acc)}
+                  className="flex items-center justify-between p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] hover:bg-white/[0.05] hover:border-indigo-500/30 transition-all cursor-pointer group"
+                >
+                  <div className="flex items-center gap-4">
+                    <div
+                      className={cn(
+                        'p-2.5 rounded-xl transition-all shadow-xl group-hover:scale-110',
+                        acc.type === 'bank'
+                          ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
                           : acc.type === 'savings'
-                            ? 'Ahorro'
-                            : 'Billetera'}
-                    </p>
+                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                            : acc.type === 'cash'
+                              ? 'bg-teal-500/10 text-teal-400 border border-teal-500/20'
+                              : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                      )}
+                    >
+                      {acc.type === 'bank' ? (
+                        <Wallet size={18} />
+                      ) : acc.type === 'savings' ? (
+                        <PiggyBank size={18} />
+                      ) : acc.type === 'cash' ? (
+                        <Banknote size={18} />
+                      ) : (
+                        <CreditCard size={18} />
+                      )}
+                    </div>
+                    <div>
+                      <p className="font-black text-white group-hover:text-indigo-400 transition-colors uppercase text-[11px] tracking-widest">
+                        {acc.name}
+                      </p>
+                      <p className="text-[9px] text-slate-500 uppercase font-bold tracking-tighter">
+                        {acc.type === 'cash'
+                          ? 'Efectivo / Caja'
+                          : acc.type === 'bank'
+                            ? 'Banco'
+                            : acc.type === 'savings'
+                              ? 'Ahorro'
+                              : 'Billetera'}
+                        {cur !== 'PYG' ? ` · ${cur}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="font-bold text-slate-200 text-sm">{formatGs(pygAmount)}</p>
+                    {cur !== 'PYG' && (
+                      <p className="text-[10px] font-bold text-slate-400">
+                        ({formatMoney(acc.balance, cur)})
+                      </p>
+                    )}
                   </div>
                 </div>
-                <p className="font-bold text-slate-200 text-sm">{formatGs(acc.balance)}</p>
-              </div>
-            ))}
+              );
+            })}
             {accountsLoaded && accounts.length === 0 && !sampleDataLoaded && (
               <div className="text-center py-6 space-y-3">
                 <p className="text-xs text-slate-400">No tienes cuentas registradas todavía.</p>
@@ -569,6 +701,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </CardWrapper>
 
         <CardWrapper title="Evolución de Patrimonio">
+          {fxRates.updatedAt && (
+            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mb-3">
+              Tipo de cambio: USD {formatGs(fxRates.USD)} · BRL {formatGs(fxRates.BRL)}
+            </p>
+          )}
           <div className="h-[250px] w-full relative">
             <div
               className="absolute inset-0 opacity-[0.03] pointer-events-none"
@@ -584,50 +721,149 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 </div>
               }
             >
-              <DashboardChart totalPatrimonio={totalPatrimonio} />
+              <DashboardChart snapshots={netWorthSnapshots} currentNetWorth={patrimonioNeto} />
             </Suspense>
           </div>
         </CardWrapper>
       </div>
 
+      {/* Tus Activos */}
+      <CardWrapper title="Tus Activos">
+        <div className="flex justify-between items-center mb-6">
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-3 bg-indigo-500 rounded-full" />
+            <p className="text-[10px] text-slate-500 font-black uppercase tracking-[0.2em]">
+              Inversiones y Bienes ·{' '}
+              <span className="text-slate-300">{formatGs(totalActivos)}</span>
+            </p>
+          </div>
+          <Button
+            variant="ghost"
+            className="scale-75 py-1 uppercase tracking-widest text-[9px] font-black border border-white/5"
+            icon={Plus}
+            onClick={() => onOpenAssetModal(null)}
+          >
+            Añadir
+          </Button>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {assets.map((asset) => {
+            const cur = normalizeCurrency(asset.currency);
+            const pygValue = toPYG(asset.value, cur, fxRates);
+            return (
+              <div
+                key={asset.id}
+                onClick={() => onOpenAssetModal(asset)}
+                className="flex items-center justify-between p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] hover:bg-white/[0.05] hover:border-indigo-500/30 transition-all cursor-pointer group"
+              >
+                <div className="flex items-center gap-4 min-w-0">
+                  <div
+                    className={cn(
+                      'p-2.5 rounded-xl transition-all shadow-xl group-hover:scale-110 shrink-0',
+                      asset.type === 'investment'
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                        : asset.type === 'property'
+                          ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
+                          : asset.type === 'vehicle'
+                            ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                            : 'bg-slate-500/10 text-slate-300 border border-white/10'
+                    )}
+                  >
+                    {asset.type === 'investment' ? (
+                      <TrendingUp size={18} />
+                    ) : asset.type === 'property' ? (
+                      <Home size={18} />
+                    ) : asset.type === 'vehicle' ? (
+                      <Car size={18} />
+                    ) : (
+                      <Briefcase size={18} />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-black text-white group-hover:text-indigo-400 transition-colors uppercase text-[11px] tracking-widest truncate">
+                      {asset.name}
+                    </p>
+                    <p className="text-[9px] text-slate-500 uppercase font-bold tracking-tighter">
+                      {asset.type === 'investment'
+                        ? 'Inversión'
+                        : asset.type === 'property'
+                          ? 'Propiedad'
+                          : asset.type === 'vehicle'
+                            ? 'Vehículo'
+                            : 'Otro'}
+                      {cur !== 'PYG' ? ` · ${cur}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0 ml-3">
+                  <p className="font-bold text-slate-200 text-sm">{formatGs(pygValue)}</p>
+                  {cur !== 'PYG' && (
+                    <p className="text-[10px] font-bold text-slate-400">
+                      ({formatMoney(asset.value, cur)})
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {assets.length === 0 && (
+            <p className="col-span-full text-center text-xs text-slate-500 py-4">
+              Registra tus inversiones, inmuebles o vehículos para calcular tu patrimonio neto real.
+            </p>
+          )}
+        </div>
+      </CardWrapper>
+
       {/* Recent Activity */}
       <CardWrapper title="Actividad Reciente">
         <div className="space-y-4">
-          {recentTransactions.map((tx) => (
-            <div
-              key={tx.id}
-              className="flex items-center justify-between py-2 border-b border-white/5 last:border-0 group"
-            >
-              <div className="flex items-center gap-3">
-                <div
-                  className={cn(
-                    'p-2 rounded-full',
-                    tx.type === 'income'
-                      ? 'bg-emerald-500/10 text-emerald-400'
-                      : 'bg-rose-500/10 text-rose-400'
-                  )}
-                >
-                  {tx.type === 'income' ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
+          {recentTransactions.map((tx) => {
+            const cur = normalizeCurrency(tx.currency);
+            const absOrig = Math.abs(tx.amount);
+            const absPyg = toPYG(absOrig, cur, fxRates);
+            return (
+              <div
+                key={tx.id}
+                className="flex items-center justify-between py-2 border-b border-white/5 last:border-0 group"
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    className={cn(
+                      'p-2 rounded-full',
+                      tx.type === 'income'
+                        ? 'bg-emerald-500/10 text-emerald-400'
+                        : 'bg-rose-500/10 text-rose-400'
+                    )}
+                  >
+                    {tx.type === 'income' ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
+                  </div>
+                  <div>
+                    <p className="font-bold text-white text-sm group-hover:text-indigo-400 transition-colors uppercase tracking-tight italic">
+                      {tx.description}
+                    </p>
+                    <p className="text-[10px] text-slate-500 font-bold uppercase tracking-tighter">
+                      {format(parseISO(tx.date), 'd MMM, HH:mm')}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <p className="font-bold text-white text-sm group-hover:text-indigo-400 transition-colors uppercase tracking-tight italic">
-                    {tx.description}
+                <div className="text-right">
+                  <p
+                    className={cn(
+                      'font-bold text-sm',
+                      tx.type === 'income' ? 'text-emerald-400' : 'text-white'
+                    )}
+                  >
+                    {tx.type === 'income' ? '+' : '-'} {formatGs(absPyg)}
                   </p>
-                  <p className="text-[10px] text-slate-500 font-bold uppercase tracking-tighter">
-                    {format(parseISO(tx.date), 'd MMM, HH:mm')}
-                  </p>
+                  {cur !== 'PYG' && (
+                    <p className="text-[10px] font-bold text-slate-400">
+                      ({formatMoney(absOrig, cur)})
+                    </p>
+                  )}
                 </div>
               </div>
-              <p
-                className={cn(
-                  'font-bold text-sm',
-                  tx.type === 'income' ? 'text-emerald-400' : 'text-white'
-                )}
-              >
-                {tx.type === 'income' ? '+' : '-'} {formatGs(Math.abs(tx.amount))}
-              </p>
-            </div>
-          ))}
+            );
+          })}
           {recentTransactions.length === 0 && (
             <p className="text-center text-slate-400 py-10">Sin movimientos recientes.</p>
           )}

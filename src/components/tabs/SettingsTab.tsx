@@ -1,14 +1,31 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { Bell, LogOut, Mail, Plus, Radar } from 'lucide-react';
+import {
+  Bell,
+  DatabaseBackup,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  LogOut,
+  Mail,
+  Plus,
+  Radar,
+} from 'lucide-react';
+import { format } from 'date-fns';
 import type { User } from 'firebase/auth';
-import type { UserProfile } from '../../types';
+import type { FxRates, UserProfile } from '../../types';
+import {
+  downloadJsonBackup,
+  exportMonthlyPdfReport,
+  exportUserDataToExcel,
+} from '../../lib/export';
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
 
 interface SettingsTabProps {
   user: User;
   userProfile: UserProfile | null;
+  fxRates: FxRates;
   isRegeneratingToken: boolean;
   browserNotificationsEnabled: boolean;
   browserNotificationPermission: NotificationPermission | 'unsupported';
@@ -21,6 +38,7 @@ interface SettingsTabProps {
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   user,
   userProfile,
+  fxRates,
   isRegeneratingToken,
   browserNotificationsEnabled,
   browserNotificationPermission,
@@ -29,12 +47,61 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onLogout,
   onNotify,
 }) => {
+  const [pdfMonth, setPdfMonth] = useState<string>(() => format(new Date(), 'yyyy-MM'));
+  const [busyExport, setBusyExport] = useState<'excel' | 'pdf' | 'backup' | null>(null);
+
   const copyToClipboard = async (value: string, successMsg: string) => {
     try {
       await navigator.clipboard.writeText(value);
       onNotify(successMsg, 'success');
     } catch {
       onNotify('No se pudo copiar al portapapeles.', 'error');
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (busyExport) return;
+    setBusyExport('excel');
+    try {
+      await exportUserDataToExcel(user.uid, fxRates);
+      onNotify('Archivo Excel generado y descargado.', 'success');
+    } catch (err) {
+      console.error('Excel export failed:', err instanceof Error ? err.message : String(err));
+      onNotify('No se pudo exportar a Excel. Intenta nuevamente.', 'error');
+    } finally {
+      setBusyExport(null);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (busyExport) return;
+    if (!/^\d{4}-\d{2}$/.test(pdfMonth)) {
+      onNotify('Selecciona un mes válido para el reporte PDF.', 'error');
+      return;
+    }
+    setBusyExport('pdf');
+    try {
+      await exportMonthlyPdfReport(user.uid, pdfMonth, fxRates);
+      onNotify(`Resumen PDF de ${pdfMonth} descargado.`, 'success');
+    } catch (err) {
+      console.error('PDF export failed:', err instanceof Error ? err.message : String(err));
+      onNotify('No se pudo generar el PDF del mes. Intenta nuevamente.', 'error');
+    } finally {
+      setBusyExport(null);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    if (busyExport) return;
+    setBusyExport('backup');
+    try {
+      const count = await downloadJsonBackup(user.uid);
+      onNotify(`Respaldo JSON descargado (${count} documentos).`, 'success');
+    } catch (err) {
+      console.error('JSON backup failed:', err instanceof Error ? err.message : String(err));
+      onNotify('No se pudo generar el respaldo JSON. Intenta nuevamente.', 'error');
+    } finally {
+      setBusyExport(null);
     }
   };
 
@@ -244,6 +311,98 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      </CardWrapper>
+
+      {/* Exportar y Respaldo */}
+      <CardWrapper
+        title="Exportar y Respaldo"
+        subtitle="Descarga tus datos financieros en Excel, PDF o JSON"
+      >
+        <div className="space-y-4">
+          {/* Excel Export */}
+          <div className="p-5 bg-white/5 rounded-3xl border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="bg-emerald-600/20 text-emerald-400 border border-emerald-500/20 p-2.5 rounded-2xl">
+                <FileSpreadsheet size={20} />
+              </div>
+              <div>
+                <h4 className="font-bold text-white text-sm">Exportar a Excel (.xlsx)</h4>
+                <p className="text-xs text-slate-400">
+                  Genera un libro con hojas separadas: Transacciones, Cuentas, Tarjetas,
+                  Presupuestos, Metas, Deudas y Pagos recurrentes.
+                </p>
+              </div>
+            </div>
+            <Button
+              variant="success"
+              icon={busyExport === 'excel' ? Loader2 : FileSpreadsheet}
+              disabled={busyExport !== null}
+              onClick={handleExportExcel}
+              className="text-[10px] font-black uppercase tracking-widest shrink-0"
+            >
+              {busyExport === 'excel' ? 'Generando...' : 'Exportar a Excel'}
+            </Button>
+          </div>
+
+          {/* Monthly PDF Export */}
+          <div className="p-5 bg-white/5 rounded-3xl border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="bg-indigo-600/20 text-indigo-400 border border-indigo-500/20 p-2.5 rounded-2xl">
+                <FileText size={20} />
+              </div>
+              <div>
+                <h4 className="font-bold text-white text-sm">Exportar PDF del mes</h4>
+                <p className="text-xs text-slate-400">
+                  Resumen mensual con totales por categoría, cumplimiento de presupuestos y lista
+                  de movimientos.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <input
+                type="month"
+                value={pdfMonth}
+                onChange={(e) => setPdfMonth(e.target.value)}
+                aria-label="Mes para reporte PDF"
+                className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
+              />
+              <Button
+                variant="primary"
+                icon={busyExport === 'pdf' ? Loader2 : FileText}
+                disabled={busyExport !== null}
+                onClick={handleExportPdf}
+                className="text-[10px] font-black uppercase tracking-widest"
+              >
+                {busyExport === 'pdf' ? 'Generando...' : 'Exportar PDF del mes'}
+              </Button>
+            </div>
+          </div>
+
+          {/* JSON Backup */}
+          <div className="p-5 bg-white/5 rounded-3xl border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="bg-amber-500/15 text-amber-400 border border-amber-500/20 p-2.5 rounded-2xl">
+                <DatabaseBackup size={20} />
+              </div>
+              <div>
+                <h4 className="font-bold text-white text-sm">Descargar respaldo (.json)</h4>
+                <p className="text-xs text-slate-400">
+                  Copia completa de todos tus documentos en todas las colecciones con la fecha
+                  actual en el nombre del archivo.
+                </p>
+              </div>
+            </div>
+            <Button
+              variant="secondary"
+              icon={busyExport === 'backup' ? Loader2 : DatabaseBackup}
+              disabled={busyExport !== null}
+              onClick={handleDownloadBackup}
+              className="text-[10px] font-black uppercase tracking-widest shrink-0"
+            >
+              {busyExport === 'backup' ? 'Descargando...' : 'Descargar respaldo'}
+            </Button>
           </div>
         </div>
       </CardWrapper>

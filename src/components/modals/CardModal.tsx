@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { format } from 'date-fns';
 import type { Card } from '../../types';
 import type { CardPayload } from '../../lib/services';
-import { nextDueDate, parseStrictAmount } from '../../lib/format';
+import { nextDueDate, normalizeCurrency, parseStrictAmount } from '../../lib/format';
 import { Button } from '../ui/Button';
 import { Modal } from './Modal';
 
@@ -54,6 +54,7 @@ export const CardModal: React.FC<CardModalProps> = ({
     const dueDayParsed = parseOptionalDay(formData.get('dueDay'));
     const limitVal = parseStrictAmount(formData.get('limit'));
     const currentBalance = parseStrictAmount(formData.get('currentBalance'), { allowZero: true });
+    const currency = normalizeCurrency(String(formData.get('currency') || 'PYG'));
 
     if (!name) {
       setFormError('Completa el nombre de la tarjeta.');
@@ -97,6 +98,7 @@ export const CardModal: React.FC<CardModalProps> = ({
           dueDay: dueDayParsed.value,
           limit: limitVal,
           currentBalance,
+          currency,
         },
         editingItem
       );
@@ -174,13 +176,34 @@ export const CardModal: React.FC<CardModalProps> = ({
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
           />
         </div>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
-              Límite (Gs)
+              Moneda
+            </label>
+            <select
+              name="currency"
+              defaultValue={normalizeCurrency(editingItem?.currency)}
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold appearance-none"
+            >
+              <option value="PYG" className="bg-slate-900 text-white">
+                PYG (Gs)
+              </option>
+              <option value="USD" className="bg-slate-900 text-white">
+                USD (US$)
+              </option>
+              <option value="BRL" className="bg-slate-900 text-white">
+                BRL (R$)
+              </option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Límite
             </label>
             <input
               type="number"
+              step="any"
               name="limit"
               defaultValue={editingItem?.limit ?? ''}
               required
@@ -190,10 +213,11 @@ export const CardModal: React.FC<CardModalProps> = ({
           </div>
           <div>
             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
-              Deuda Actual (Gs)
+              Deuda Actual
             </label>
             <input
               type="number"
+              step="any"
               name="currentBalance"
               defaultValue={editingItem?.currentBalance ?? ''}
               required

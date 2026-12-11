@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { Account } from '../../types';
 import type { AccountPayload } from '../../lib/services';
-import { parseStrictAmount } from '../../lib/format';
+import { normalizeCurrency, parseStrictAmount } from '../../lib/format';
 import { Button } from '../ui/Button';
 import { Modal } from './Modal';
 
@@ -41,6 +41,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     const rawType = String(formData.get('type') || 'bank');
     const type: Account['type'] =
       rawType === 'savings' || rawType === 'wallet' || rawType === 'cash' ? rawType : 'bank';
+    const currency = normalizeCurrency(String(formData.get('currency') || 'PYG'));
 
     if (!name) {
       setFormError('Ingresa un nombre válido para la cuenta.');
@@ -53,7 +54,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
     setIsSaving(true);
     try {
-      const err = await onSave({ name, balance, type }, editingItem?.id);
+      const err = await onSave({ name, balance, type, currency }, editingItem?.id);
       if (err) {
         setFormError(err);
       }
@@ -87,18 +88,41 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
           />
         </div>
-        <div>
-          <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
-            Saldo Actual (Gs)
-          </label>
-          <input
-            type="number"
-            name="balance"
-            defaultValue={editingItem?.balance ?? ''}
-            required
-            placeholder="Ej: 5000000"
-            className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
-          />
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Saldo Actual
+            </label>
+            <input
+              type="number"
+              step="any"
+              name="balance"
+              defaultValue={editingItem?.balance ?? ''}
+              required
+              placeholder="Ej: 5000000"
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Moneda
+            </label>
+            <select
+              name="currency"
+              defaultValue={normalizeCurrency(editingItem?.currency)}
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold appearance-none"
+            >
+              <option value="PYG" className="bg-slate-900 text-white">
+                PYG (Gs)
+              </option>
+              <option value="USD" className="bg-slate-900 text-white">
+                USD (US$)
+              </option>
+              <option value="BRL" className="bg-slate-900 text-white">
+                BRL (R$)
+              </option>
+            </select>
+          </div>
         </div>
         <div>
           <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">

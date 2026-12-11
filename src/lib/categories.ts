@@ -10,6 +10,7 @@ export const CATEGORIES = [
   'Ropa',
   'Hogar',
   'Transferencia',
+  'Ahorro',
   'Salario',
   'Otros ingresos',
   'Varios',

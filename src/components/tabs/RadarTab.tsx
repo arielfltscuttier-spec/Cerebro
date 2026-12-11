@@ -14,7 +14,7 @@ import { format, parseISO } from 'date-fns';
 import type { Account, Benefit, Card, PendingTransaction } from '../../types';
 import type { ConfirmPendingOptions } from '../../lib/services';
 import { CATEGORIES } from '../../lib/categories';
-import { cn, formatGs, parseStrictAmount } from '../../lib/format';
+import { cn, formatGs, formatMoney, parseStrictAmount } from '../../lib/format';
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
 
@@ -241,7 +241,7 @@ const PendingTransactionCard: React.FC<PendingCardProps> = ({
                 <optgroup label="Cuentas" className="bg-slate-900 text-slate-300">
                   {accounts.map((acc) => (
                     <option key={acc.id} value={`account:${acc.id}`} className="bg-slate-900 text-white">
-                      {acc.name} ({formatGs(acc.balance)})
+                      {acc.name} ({formatMoney(acc.balance, acc.currency)})
                     </option>
                   ))}
                 </optgroup>

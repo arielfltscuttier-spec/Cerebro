@@ -1,3 +1,11 @@
+export type CurrencyCode = 'PYG' | 'USD' | 'BRL';
+
+export interface FxRates {
+  USD: number;
+  BRL: number;
+  updatedAt: string;
+}
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -12,6 +20,7 @@ export interface Account {
   name: string;
   balance: number;
   type: 'bank' | 'savings' | 'wallet' | 'cash';
+  currency?: CurrencyCode;
   ownerId: string;
 }
 
@@ -27,6 +36,7 @@ export interface Transaction {
   description: string;
   category: string;
   merchant?: string;
+  currency?: CurrencyCode;
   accountId: string;
   date: string;
   type: 'income' | 'expense';
@@ -60,6 +70,7 @@ export interface Card {
   dueDay?: number;
   limit: number;
   currentBalance: number;
+  currency?: CurrencyCode;
   ownerId: string;
 }
 
@@ -69,6 +80,7 @@ export interface RecurringPayment {
   amount: number;
   dueDay: number; // 1-31
   category: string;
+  currency?: CurrencyCode;
   accountId?: string;
   isActive: boolean;
   lastPaidMonth?: string; // yyyy-MM
@@ -103,10 +115,93 @@ export interface Budget {
   ownerId: string;
 }
 
+export type AssetType = 'investment' | 'property' | 'vehicle' | 'other';
+
+export interface Asset {
+  id: string;
+  name: string;
+  type: AssetType;
+  value: number;
+  currency?: CurrencyCode;
+  ownerId: string;
+}
+
+export interface NetWorthSnapshot {
+  id: string;
+  month: string; // yyyy-MM
+  netWorth: number;
+  ownerId: string;
+}
+
+export interface SavingsGoal {
+  id: string;
+  name: string;
+  targetAmount: number;
+  currentAmount: number;
+  currency?: CurrencyCode;
+  targetDate: string; // yyyy-MM-dd
+  accountId?: string;
+  ownerId: string;
+}
+
+export type DebtDirection = 'i_owe' | 'owed_to_me';
+
+export interface Debt {
+  id: string;
+  name: string;
+  direction: DebtDirection;
+  counterparty: string;
+  principal: number;
+  balance: number;
+  currency?: CurrencyCode;
+  interestRate?: number; // % anual
+  installmentAmount?: number;
+  installmentsTotal?: number;
+  installmentsPaid?: number;
+  dueDay?: number; // 1-31
+  notes?: string;
+  lastPaidMonth?: string; // yyyy-MM
+  ownerId: string;
+}
+
+export interface GroceryReceiptItem {
+  name: string;
+  normalizedName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface GroceryReceipt {
+  id: string;
+  merchant: string;
+  date: string; // yyyy-MM-dd
+  total: number;
+  currency: CurrencyCode;
+  items: GroceryReceiptItem[];
+  receiptUrl: string;
+  transactionId: string;
+  ownerId: string;
+}
+
+export interface ParsedReceiptResponse {
+  merchant: string;
+  date: string; // yyyy-MM-dd
+  total: number;
+  currency: CurrencyCode;
+  items: GroceryReceiptItem[];
+  warning: boolean;
+}
+
 export interface ActiveWarranty extends WarrantyInfo {
   item: string;
   transactionId: string;
   datePurchased: string;
+}
+
+export interface FinanceChatMessage {
+  role: 'user' | 'model';
+  text: string;
 }
 
 export type ActiveTab =
@@ -114,15 +209,20 @@ export type ActiveTab =
   | 'supermarket'
   | 'radar'
   | 'strategy'
+  | 'ask'
   | 'control'
+  | 'debts'
   | 'history'
   | 'envelopes'
   | 'settings';
 
 export type ModalState =
   | { type: 'account'; item: Account | null }
+  | { type: 'asset'; item: Asset | null }
   | { type: 'card'; item: Card | null }
   | { type: 'envelope'; item: Envelope | null }
+  | { type: 'savings_goal'; item: SavingsGoal | null }
+  | { type: 'debt'; item: Debt | null }
   | { type: 'transaction'; item: Transaction | null }
   | { type: 'benefit'; item: Benefit | null }
   | { type: 'recurring'; item: RecurringPayment | null }
@@ -145,9 +245,13 @@ export interface ConfirmDialogState {
 
 export type DeletableCollection =
   | 'accounts'
+  | 'assets'
   | 'cards'
   | 'envelopes'
+  | 'savings_goals'
+  | 'debts'
   | 'transactions'
   | 'benefits'
   | 'recurring_payments'
-  | 'budgets';
+  | 'budgets'
+  | 'grocery_receipts';

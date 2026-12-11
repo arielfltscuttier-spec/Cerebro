@@ -6,17 +6,35 @@ import {
   startOfDay,
   subMonths,
 } from 'date-fns';
-import type { Benefit, Budget, Card, RecurringPayment, Transaction } from '../types';
-import { currentMonthDueDate, formatGs, nextDueDate } from './format';
+import type {
+  Benefit,
+  Budget,
+  Card,
+  CurrencyCode,
+  Debt,
+  FxRates,
+  RecurringPayment,
+  Transaction,
+} from '../types';
+import {
+  currentMonthDueDate,
+  DEFAULT_FX_RATES,
+  formatGs,
+  nextDueDate,
+  normalizeCurrency,
+  toPYG,
+} from './format';
 
 export type DueAlertSeverity = 'overdue' | 'urgent' | 'upcoming';
 
 export interface DueAlert {
   id: string;
-  kind: 'card' | 'recurring';
+  kind: 'card' | 'recurring' | 'debt';
   sourceId: string;
   title: string;
-  amount: number;
+  amount: number; // in PYG
+  originalAmount?: number;
+  currency?: CurrencyCode;
   dueDate: Date;
   dueDateStr: string;
   daysUntil: number;
@@ -80,7 +98,8 @@ export function doesBenefitApplyToday(
 export function getMonthlyExpensesByCategory(
   transactions: Transaction[],
   year: number,
-  month: number
+  month: number,
+  rates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES
 ): Record<string, number> {
   const totals: Record<string, number> = {};
   for (const tx of transactions) {
@@ -89,7 +108,7 @@ export function getMonthlyExpensesByCategory(
       const d = parseISO(tx.date);
       if (d.getFullYear() !== year || d.getMonth() !== month) continue;
       const cat = tx.category || 'Varios';
-      totals[cat] = (totals[cat] || 0) + Math.abs(tx.amount);
+      totals[cat] = (totals[cat] || 0) + toPYG(Math.abs(tx.amount), tx.currency, rates);
     } catch {
       // Ignore malformed dates
     }
@@ -100,7 +119,8 @@ export function getMonthlyExpensesByCategory(
 export function getMonthlyExpensesByMerchant(
   transactions: Transaction[],
   year: number,
-  month: number
+  month: number,
+  rates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES
 ): Record<string, number> {
   const totals: Record<string, number> = {};
   for (const tx of transactions) {
@@ -110,7 +130,7 @@ export function getMonthlyExpensesByMerchant(
       if (d.getFullYear() !== year || d.getMonth() !== month) continue;
       const merchant = tx.merchant?.trim();
       if (!merchant) continue;
-      totals[merchant] = (totals[merchant] || 0) + Math.abs(tx.amount);
+      totals[merchant] = (totals[merchant] || 0) + toPYG(Math.abs(tx.amount), tx.currency, rates);
     } catch {
       // Ignore malformed dates
     }
@@ -121,12 +141,14 @@ export function getMonthlyExpensesByMerchant(
 export function getBudgetAlerts(
   budgets: Budget[],
   transactions: Transaction[],
+  rates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES,
   referenceDate: Date = new Date()
 ): BudgetAlert[] {
   const spentByCategory = getMonthlyExpensesByCategory(
     transactions,
     referenceDate.getFullYear(),
-    referenceDate.getMonth()
+    referenceDate.getMonth(),
+    rates
   );
 
   const alerts: BudgetAlert[] = [];
@@ -153,18 +175,21 @@ export function getBudgetAlerts(
 export function getDailyTip(
   transactions: Transaction[],
   benefits: Benefit[],
+  rates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES,
   referenceDate: Date = new Date()
 ): DailyTip {
   const prevMonthDate = subMonths(referenceDate, 1);
   const currByCat = getMonthlyExpensesByCategory(
     transactions,
     referenceDate.getFullYear(),
-    referenceDate.getMonth()
+    referenceDate.getMonth(),
+    rates
   );
   const prevByCat = getMonthlyExpensesByCategory(
     transactions,
     prevMonthDate.getFullYear(),
-    prevMonthDate.getMonth()
+    prevMonthDate.getMonth(),
+    rates
   );
 
   let topSpike: {
@@ -246,7 +271,9 @@ function getSeverity(daysUntil: number): DueAlertSeverity {
 export function getDueAlerts(
   cards: Card[],
   recurringPayments: RecurringPayment[],
-  referenceDate: Date = new Date()
+  rates: Pick<FxRates, 'USD' | 'BRL'> = DEFAULT_FX_RATES,
+  referenceDate: Date = new Date(),
+  debts: Debt[] = []
 ): DueAlert[] {
   const today = startOfDay(referenceDate);
   const currentMonthKey = format(today, 'yyyy-MM');
@@ -257,13 +284,16 @@ export function getDueAlerts(
     const due = nextDueDate(card, today);
     if (!due) continue;
     const daysUntil = differenceInCalendarDays(due, today);
+    const currency = normalizeCurrency(card.currency);
     if (daysUntil <= 5) {
       alerts.push({
         id: `card:${card.id}`,
         kind: 'card',
         sourceId: card.id,
         title: card.name,
-        amount: card.currentBalance,
+        amount: toPYG(card.currentBalance, currency, rates),
+        originalAmount: currency !== 'PYG' ? card.currentBalance : undefined,
+        currency,
         dueDate: due,
         dueDateStr: format(due, 'yyyy-MM-dd'),
         daysUntil,
@@ -275,6 +305,8 @@ export function getDueAlerts(
 
   for (const payment of recurringPayments) {
     if (!payment.isActive) continue;
+    const currency = normalizeCurrency(payment.currency);
+    const amountPyg = toPYG(payment.amount, currency, rates);
 
     if (payment.lastPaidMonth !== currentMonthKey) {
       const thisMonthDue = currentMonthDueDate(payment.dueDay, today);
@@ -285,7 +317,9 @@ export function getDueAlerts(
           kind: 'recurring',
           sourceId: payment.id,
           title: payment.name,
-          amount: payment.amount,
+          amount: amountPyg,
+          originalAmount: currency !== 'PYG' ? payment.amount : undefined,
+          currency,
           dueDate: thisMonthDue,
           dueDateStr: format(thisMonthDue, 'yyyy-MM-dd'),
           daysUntil,
@@ -305,12 +339,72 @@ export function getDueAlerts(
             kind: 'recurring',
             sourceId: payment.id,
             title: payment.name,
-            amount: payment.amount,
+            amount: amountPyg,
+            originalAmount: currency !== 'PYG' ? payment.amount : undefined,
+            currency,
             dueDate: nextMonthDue,
             dueDateStr: format(nextMonthDue, 'yyyy-MM-dd'),
             daysUntil,
             severity: getSeverity(daysUntil),
             subtitle: payment.category,
+          });
+        }
+      }
+    }
+  }
+
+  for (const debt of debts) {
+    if (!debt.dueDay || debt.balance <= 0) continue;
+    const currency = normalizeCurrency(debt.currency);
+    const rawAmount =
+      debt.installmentAmount && debt.installmentAmount > 0
+        ? Math.min(debt.installmentAmount, debt.balance)
+        : debt.balance;
+    const amountPyg = toPYG(rawAmount, currency, rates);
+    const subtitle =
+      debt.direction === 'i_owe'
+        ? `Cuota deuda · ${debt.counterparty}`
+        : `Cobro préstamo · ${debt.counterparty}`;
+
+    if (debt.lastPaidMonth !== currentMonthKey) {
+      const thisMonthDue = currentMonthDueDate(debt.dueDay, today);
+      const daysUntil = differenceInCalendarDays(thisMonthDue, today);
+      if (daysUntil <= 5) {
+        alerts.push({
+          id: `debt:${debt.id}:${currentMonthKey}`,
+          kind: 'debt',
+          sourceId: debt.id,
+          title: debt.name,
+          amount: amountPyg,
+          originalAmount: currency !== 'PYG' ? rawAmount : undefined,
+          currency,
+          dueDate: thisMonthDue,
+          dueDateStr: format(thisMonthDue, 'yyyy-MM-dd'),
+          daysUntil,
+          severity: getSeverity(daysUntil),
+          subtitle,
+        });
+      }
+    } else {
+      const nextMonthRef = addMonths(today, 1);
+      const nextMonthKey = format(nextMonthRef, 'yyyy-MM');
+      if (debt.lastPaidMonth !== nextMonthKey) {
+        const nextMonthDue = currentMonthDueDate(debt.dueDay, nextMonthRef);
+        const daysUntil = differenceInCalendarDays(nextMonthDue, today);
+        if (daysUntil >= 0 && daysUntil <= 5) {
+          alerts.push({
+            id: `debt:${debt.id}:${nextMonthKey}`,
+            kind: 'debt',
+            sourceId: debt.id,
+            title: debt.name,
+            amount: amountPyg,
+            originalAmount: currency !== 'PYG' ? rawAmount : undefined,
+            currency,
+            dueDate: nextMonthDue,
+            dueDateStr: format(nextMonthDue, 'yyyy-MM-dd'),
+            daysUntil,
+            severity: getSeverity(daysUntil),
+            subtitle,
           });
         }
       }

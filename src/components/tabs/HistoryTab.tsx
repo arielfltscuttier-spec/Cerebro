@@ -2,8 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { Image as ImageIcon, Plus } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
-import type { Account, Card, Transaction } from '../../types';
-import { cn, formatGs } from '../../lib/format';
+import type { Account, Card, FxRates, Transaction } from '../../types';
+import { cn, formatGs, formatMoney, normalizeCurrency, toPYG } from '../../lib/format';
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
 
@@ -11,6 +11,7 @@ interface HistoryTabProps {
   allTransactions: Transaction[];
   accounts: Account[];
   cards: Card[];
+  fxRates: FxRates;
   onOpenTransactionModal: (tx?: Transaction | null) => void;
   onViewReceipt: (url: string) => void;
 }
@@ -19,6 +20,7 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
   allTransactions,
   accounts,
   cards,
+  fxRates,
   onOpenTransactionModal,
   onViewReceipt,
 }) => {
@@ -162,7 +164,23 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({
                       tx.type === 'income' ? 'text-emerald-400' : 'text-white'
                     )}
                   >
-                    {tx.type === 'income' ? '+' : '-'} {formatGs(Math.abs(tx.amount))}
+                    {(() => {
+                      const cur = normalizeCurrency(tx.currency);
+                      const absAmt = Math.abs(tx.amount);
+                      const pygVal = toPYG(absAmt, cur, fxRates);
+                      return (
+                        <div>
+                          <span>
+                            {tx.type === 'income' ? '+' : '-'} {formatGs(pygVal)}
+                          </span>
+                          {cur !== 'PYG' && (
+                            <p className="text-[10px] font-bold text-slate-400">
+                              ({formatMoney(absAmt, cur)})
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </td>
                 </tr>
               ))}

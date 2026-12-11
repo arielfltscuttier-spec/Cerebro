@@ -18,15 +18,24 @@ import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User } from 'firebase/auth';
 import { addMonths, format, setDate } from 'date-fns';
 import { db, storage } from './firebase';
+import { normalizeCurrency } from './format';
 import type {
   Account,
+  Asset,
+  AssetType,
   Benefit,
   Budget,
   Card,
+  CurrencyCode,
+  Debt,
+  DebtDirection,
   DeletableCollection,
   Envelope,
+  GroceryReceiptItem,
+  NetWorthSnapshot,
   PendingTransaction,
   RecurringPayment,
+  SavingsGoal,
   Transaction,
   UserProfile,
   WarrantyInfo,
@@ -202,6 +211,7 @@ export interface AccountPayload {
   name: string;
   balance: number;
   type: Account['type'];
+  currency?: CurrencyCode;
 }
 
 export async function saveAccount(
@@ -213,6 +223,7 @@ export async function saveAccount(
     name: payload.name.slice(0, 100),
     balance: payload.balance,
     type: payload.type,
+    currency: normalizeCurrency(payload.currency),
     ownerId: uid,
   };
 
@@ -230,6 +241,7 @@ export interface CardPayload {
   dueDay?: number;
   limit: number;
   currentBalance: number;
+  currency?: CurrencyCode;
 }
 
 export async function saveCard(
@@ -242,6 +254,7 @@ export async function saveCard(
     dueDate: payload.dueDate,
     limit: payload.limit,
     currentBalance: payload.currentBalance,
+    currency: normalizeCurrency(payload.currency),
     ownerId: uid,
   };
 
@@ -269,6 +282,7 @@ export interface RecurringPaymentPayload {
   amount: number;
   dueDay: number;
   category: string;
+  currency?: CurrencyCode;
   accountId?: string;
   isActive: boolean;
 }
@@ -283,6 +297,7 @@ export async function saveRecurringPayment(
     amount: payload.amount,
     dueDay: payload.dueDay,
     category: payload.category.slice(0, 100),
+    currency: normalizeCurrency(payload.currency),
     isActive: payload.isActive,
     ownerId: uid,
   };
@@ -320,6 +335,7 @@ export async function markRecurringPaymentPaid(
     amount: -paidAmount,
     description: payment.name.slice(0, 200),
     category: payment.category.slice(0, 100),
+    currency: normalizeCurrency(payment.currency),
     date: referenceDate.toISOString(),
     type: 'expense',
     accountId,
@@ -425,6 +441,279 @@ export async function saveBudget(
   }
 }
 
+export interface AssetPayload {
+  name: string;
+  type: AssetType;
+  value: number;
+  currency: CurrencyCode;
+}
+
+export async function saveAsset(
+  uid: string,
+  payload: AssetPayload,
+  existingItem?: Asset | null
+): Promise<void> {
+  const data: Omit<Asset, 'id'> = {
+    name: payload.name.trim().slice(0, 100),
+    type: payload.type,
+    value: payload.value,
+    currency: normalizeCurrency(payload.currency),
+    ownerId: uid,
+  };
+
+  if (existingItem) {
+    await updateDoc(doc(db, 'assets', existingItem.id), data);
+  } else {
+    await addDoc(collection(db, 'assets'), data);
+  }
+}
+
+export async function ensureCurrentMonthNetWorthSnapshot(
+  uid: string,
+  month: string,
+  netWorth: number
+): Promise<boolean> {
+  const snapId = `${uid}_${month}`;
+  const snapRef = doc(db, 'net_worth_snapshots', snapId);
+  const existingSnap = await getDoc(snapRef);
+  if (existingSnap.exists()) {
+    return false;
+  }
+
+  const data: Omit<NetWorthSnapshot, 'id'> = {
+    month,
+    netWorth: Math.round(netWorth),
+    ownerId: uid,
+  };
+  await setDoc(snapRef, data);
+  return true;
+}
+
+export interface SavingsGoalPayload {
+  name: string;
+  targetAmount: number;
+  currentAmount: number;
+  currency: CurrencyCode;
+  targetDate: string; // yyyy-MM-dd
+  accountId?: string;
+}
+
+export async function saveSavingsGoal(
+  uid: string,
+  payload: SavingsGoalPayload,
+  existingItem?: SavingsGoal | null
+): Promise<void> {
+  const data: Record<string, unknown> = {
+    name: payload.name.trim().slice(0, 100),
+    targetAmount: payload.targetAmount,
+    currentAmount: payload.currentAmount,
+    currency: normalizeCurrency(payload.currency),
+    targetDate: payload.targetDate,
+    ownerId: uid,
+  };
+
+  if (payload.accountId) {
+    data.accountId = payload.accountId;
+  } else if (existingItem?.accountId) {
+    data.accountId = deleteField();
+  }
+
+  if (existingItem) {
+    await updateDoc(doc(db, 'savings_goals', existingItem.id), data);
+  } else {
+    await addDoc(collection(db, 'savings_goals'), data);
+  }
+}
+
+export async function contributeToSavingsGoal(
+  uid: string,
+  goal: SavingsGoal,
+  amount: number,
+  accounts: Account[],
+  referenceDate: Date = new Date()
+): Promise<void> {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new ServiceValidationError('Ingresa un monto de aporte mayor a cero.');
+  }
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'savings_goals', goal.id), {
+    currentAmount: increment(amount),
+  });
+
+  if (goal.accountId) {
+    if (!accounts.some((a) => a.id === goal.accountId)) {
+      throw new ServiceValidationError(
+        'La cuenta vinculada a esta meta ya no existe. Edita la meta y elige una cuenta válida.'
+      );
+    }
+
+    const txRef = doc(collection(db, 'transactions'));
+    batch.set(txRef, {
+      amount: -amount,
+      description: `Aporte a meta: ${goal.name}`.slice(0, 200),
+      category: 'Ahorro',
+      currency: normalizeCurrency(goal.currency),
+      date: referenceDate.toISOString(),
+      type: 'expense',
+      accountId: goal.accountId,
+      ownerId: uid,
+      tags: ['Ahorro'],
+    });
+
+    batch.update(doc(db, 'accounts', goal.accountId), {
+      balance: increment(-amount),
+    });
+  }
+
+  await batch.commit();
+}
+
+export interface DebtPayload {
+  name: string;
+  direction: DebtDirection;
+  counterparty: string;
+  principal: number;
+  balance: number;
+  currency: CurrencyCode;
+  interestRate?: number;
+  installmentAmount?: number;
+  installmentsTotal?: number;
+  installmentsPaid?: number;
+  dueDay?: number;
+  notes?: string;
+}
+
+export async function saveDebt(
+  uid: string,
+  payload: DebtPayload,
+  existingItem?: Debt | null
+): Promise<void> {
+  const data: Record<string, unknown> = {
+    name: payload.name.trim().slice(0, 100),
+    direction: payload.direction,
+    counterparty: payload.counterparty.trim().slice(0, 100),
+    principal: payload.principal,
+    balance: payload.balance,
+    currency: normalizeCurrency(payload.currency),
+    ownerId: uid,
+  };
+
+  if (typeof payload.interestRate === 'number') {
+    data.interestRate = payload.interestRate;
+  } else if (existingItem?.interestRate !== undefined) {
+    data.interestRate = deleteField();
+  }
+
+  if (typeof payload.installmentAmount === 'number') {
+    data.installmentAmount = payload.installmentAmount;
+  } else if (existingItem?.installmentAmount !== undefined) {
+    data.installmentAmount = deleteField();
+  }
+
+  if (typeof payload.installmentsTotal === 'number') {
+    data.installmentsTotal = Math.round(payload.installmentsTotal);
+  } else if (existingItem?.installmentsTotal !== undefined) {
+    data.installmentsTotal = deleteField();
+  }
+
+  if (typeof payload.installmentsPaid === 'number') {
+    data.installmentsPaid = Math.round(payload.installmentsPaid);
+  } else if (existingItem?.installmentsPaid !== undefined) {
+    data.installmentsPaid = deleteField();
+  }
+
+  if (typeof payload.dueDay === 'number') {
+    data.dueDay = Math.round(payload.dueDay);
+  } else if (existingItem?.dueDay !== undefined) {
+    data.dueDay = deleteField();
+  }
+
+  const cleanNotes = payload.notes?.trim().slice(0, 500) || '';
+  if (cleanNotes) {
+    data.notes = cleanNotes;
+  } else if (existingItem?.notes) {
+    data.notes = deleteField();
+  }
+
+  if (existingItem) {
+    await updateDoc(doc(db, 'debts', existingItem.id), data);
+  } else {
+    await addDoc(collection(db, 'debts'), data);
+  }
+}
+
+export async function recordDebtPayment(
+  uid: string,
+  debt: Debt,
+  amount: number,
+  accountId: string,
+  accounts: Account[],
+  referenceDate: Date = new Date()
+): Promise<void> {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new ServiceValidationError('Ingresa un monto válido mayor a cero.');
+  }
+  if (!accountId || !accounts.some((a) => a.id === accountId)) {
+    throw new ServiceValidationError('Selecciona una cuenta válida para registrar el movimiento.');
+  }
+
+  const paidAmount = Math.abs(amount);
+  const newBalance = Math.max(0, Math.round((debt.balance - paidAmount) * 100) / 100);
+  const debtUpdate: Record<string, unknown> = {
+    balance: newBalance,
+  };
+
+  if (
+    debt.installmentsTotal !== undefined ||
+    debt.installmentsPaid !== undefined ||
+    debt.installmentAmount !== undefined
+  ) {
+    const currentPaid = typeof debt.installmentsPaid === 'number' ? debt.installmentsPaid : 0;
+    const rawNext = currentPaid + 1;
+    const cappedTotal =
+      typeof debt.installmentsTotal === 'number' && debt.installmentsTotal > 0
+        ? Math.min(rawNext, debt.installmentsTotal)
+        : rawNext;
+    debtUpdate.installmentsPaid = Math.min(cappedTotal, 600);
+  }
+
+  if (debt.dueDay !== undefined) {
+    debtUpdate.lastPaidMonth = format(referenceDate, 'yyyy-MM');
+  }
+
+  const isExpense = debt.direction === 'i_owe';
+  const signedAmount = isExpense ? -paidAmount : paidAmount;
+  const cleanCounterparty = debt.counterparty.trim().slice(0, 100);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'debts', debt.id), debtUpdate);
+
+  const txRef = doc(collection(db, 'transactions'));
+  const txData: Record<string, unknown> = {
+    amount: signedAmount,
+    description: `${isExpense ? 'Pago deuda' : 'Cobro préstamo'}: ${debt.name}`.slice(0, 200),
+    category: isExpense ? 'Varios' : 'Otros ingresos',
+    currency: normalizeCurrency(debt.currency),
+    date: referenceDate.toISOString(),
+    type: isExpense ? 'expense' : 'income',
+    accountId,
+    ownerId: uid,
+    tags: [isExpense ? 'Deuda' : 'Cobro'],
+  };
+  if (cleanCounterparty) {
+    txData.merchant = cleanCounterparty;
+  }
+
+  batch.set(txRef, txData);
+
+  batch.update(doc(db, 'accounts', accountId), {
+    balance: increment(signedAmount),
+  });
+
+  await batch.commit();
+}
+
 export async function uploadReceiptImage(uid: string, file: File): Promise<string> {
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
   const receiptRef = ref(storage, `receipts/${uid}/${Date.now()}-${safeName}`);
@@ -432,11 +721,107 @@ export async function uploadReceiptImage(uid: string, file: File): Promise<strin
   return getDownloadURL(receiptRef);
 }
 
+export interface SaveGroceryReceiptPayload {
+  merchant: string;
+  date: string; // yyyy-MM-dd
+  total: number;
+  currency: CurrencyCode;
+  accountId: string;
+  items: GroceryReceiptItem[];
+}
+
+export async function saveGroceryReceipt(
+  uid: string,
+  payload: SaveGroceryReceiptPayload,
+  receiptFile: File,
+  accounts: Account[],
+  cards: Card[]
+): Promise<void> {
+  const cleanMerchant = payload.merchant.trim().slice(0, 100);
+  if (!cleanMerchant) {
+    throw new ServiceValidationError('Ingresa el nombre del comercio o supermercado.');
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(payload.date)) {
+    throw new ServiceValidationError('Ingresa una fecha válida (AAAA-MM-DD).');
+  }
+  const absTotal = Math.round(Math.abs(payload.total) * 100) / 100;
+  if (!Number.isFinite(absTotal) || absTotal <= 0) {
+    throw new ServiceValidationError('El total del ticket debe ser mayor a cero.');
+  }
+
+  const isAccount = accounts.some((a) => a.id === payload.accountId);
+  const isCard = cards.some((c) => c.id === payload.accountId);
+  if (!payload.accountId || (!isAccount && !isCard)) {
+    throw new ServiceValidationError('Selecciona una cuenta o tarjeta válida para registrar el gasto.');
+  }
+
+  const sanitizedItems: GroceryReceiptItem[] = payload.items
+    .filter((item) => item.name.trim().length > 0)
+    .slice(0, 200)
+    .map((item) => {
+      const name = item.name.trim().slice(0, 120);
+      const normalizedName =
+        (item.normalizedName.trim() || name).toLowerCase().replace(/\s+/g, ' ').slice(0, 100);
+      const quantity = Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1;
+      const unitPrice = Number.isFinite(item.unitPrice) && item.unitPrice >= 0 ? item.unitPrice : 0;
+      const lineTotal =
+        Number.isFinite(item.lineTotal) && item.lineTotal >= 0
+          ? item.lineTotal
+          : Math.round(quantity * unitPrice * 100) / 100;
+      return { name, normalizedName, quantity, unitPrice, lineTotal };
+    });
+
+  const receiptUrl = await uploadReceiptImage(uid, receiptFile);
+  const currency = normalizeCurrency(payload.currency);
+
+  const batch = writeBatch(db);
+  const txRef = doc(collection(db, 'transactions'));
+  const receiptRef = doc(collection(db, 'grocery_receipts'));
+
+  batch.set(txRef, {
+    amount: -absTotal,
+    description: `Supermercado: ${cleanMerchant}`.slice(0, 200),
+    category: 'Supermercado',
+    merchant: cleanMerchant,
+    currency,
+    date: `${payload.date}T12:00:00.000Z`,
+    type: 'expense',
+    accountId: payload.accountId,
+    ownerId: uid,
+    tags: ['Supermercado', 'Ticket'],
+    receiptUrl,
+  });
+
+  batch.set(receiptRef, {
+    merchant: cleanMerchant,
+    date: payload.date,
+    total: absTotal,
+    currency,
+    items: sanitizedItems,
+    receiptUrl,
+    transactionId: txRef.id,
+    ownerId: uid,
+  });
+
+  if (isAccount) {
+    batch.update(doc(db, 'accounts', payload.accountId), {
+      balance: increment(-absTotal),
+    });
+  } else {
+    batch.update(doc(db, 'cards', payload.accountId), {
+      currentBalance: increment(absTotal),
+    });
+  }
+
+  await batch.commit();
+}
+
 export interface TransactionPayload {
   amount: number; // already signed (+ income, - expense)
   description: string;
   category: string;
   merchant?: string;
+  currency?: CurrencyCode;
   type: 'income' | 'expense';
   accountId: string;
   tags: string[];
@@ -455,6 +840,7 @@ export async function saveTransaction(
   const accountIds = new Set(accounts.map((a) => a.id));
   const cardIds = new Set(cards.map((c) => c.id));
   const cleanMerchant = payload.merchant?.trim().slice(0, 100) || '';
+  const currency = normalizeCurrency(payload.currency);
 
   if (editingItem) {
     const oldAmount = Number(editingItem.amount);
@@ -464,6 +850,7 @@ export async function saveTransaction(
       amount: payload.amount,
       description: payload.description.slice(0, 200),
       category: payload.category.slice(0, 100),
+      currency,
       type: payload.type,
       accountId: payload.accountId,
       tags: payload.tags.slice(0, 10),
@@ -515,6 +902,7 @@ export async function saveTransaction(
       amount: payload.amount,
       description: payload.description.slice(0, 200),
       category: payload.category.slice(0, 100),
+      currency,
       date: new Date().toISOString(),
       type: payload.type,
       accountId: payload.accountId,

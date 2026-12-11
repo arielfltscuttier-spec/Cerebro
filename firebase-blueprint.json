@@ -22,6 +22,7 @@
         "name": { "type": "string" },
         "balance": { "type": "number" },
         "type": { "type": "string", "enum": ["bank", "savings", "wallet", "cash"] },
+        "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
         "ownerId": { "type": "string" }
       },
       "required": ["name", "balance", "ownerId"]
@@ -35,6 +36,7 @@
         "description": { "type": "string", "maxLength": 200 },
         "category": { "type": "string", "maxLength": 100 },
         "merchant": { "type": "string", "maxLength": 100 },
+        "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
         "accountId": { "type": "string", "maxLength": 128 },
         "date": { "type": "string", "format": "date-time", "maxLength": 32 },
         "type": { "type": "string", "enum": ["income", "expense"] },
@@ -76,6 +78,7 @@
         "dueDay": { "type": "integer", "minimum": 1, "maximum": 31 },
         "limit": { "type": "number" },
         "currentBalance": { "type": "number" },
+        "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
         "ownerId": { "type": "string" }
       },
       "required": ["name", "dueDate", "ownerId"]
@@ -118,6 +121,7 @@
         "amount": { "type": "number" },
         "dueDay": { "type": "integer", "minimum": 1, "maximum": 31 },
         "category": { "type": "string", "maxLength": 100 },
+        "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
         "accountId": { "type": "string", "maxLength": 128 },
         "isActive": { "type": "boolean" },
         "lastPaidMonth": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" },
@@ -135,6 +139,83 @@
         "ownerId": { "type": "string" }
       },
       "required": ["category", "monthlyLimit", "ownerId"]
+    },
+    "Asset": {
+      "title": "Personal Asset",
+      "description": "Non-liquid assets such as investments, property, vehicles, or other.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "type": { "type": "string", "enum": ["investment", "property", "vehicle", "other"] },
+        "value": { "type": "number" },
+        "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["name", "type", "value", "currency", "ownerId"]
+    },
+    "NetWorthSnapshot": {
+      "title": "Net Worth Monthly Snapshot",
+      "description": "Monthly historical net worth snapshot in PYG.",
+      "type": "object",
+      "properties": {
+        "month": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "netWorth": { "type": "number" },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["month", "netWorth", "ownerId"]
+    },
+    "SavingsGoal": {
+      "title": "Savings Goal",
+      "description": "Goal-oriented savings target with target date and optional linked account.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "targetAmount": { "type": "number" },
+        "currentAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
+        "targetDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["name", "targetAmount", "currentAmount", "currency", "targetDate", "ownerId"]
+    },
+    "Debt": {
+      "title": "Debt or Loan",
+      "description": "Personal debts owed by the user or loans owed to the user.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "direction": { "type": "string", "enum": ["i_owe", "owed_to_me"] },
+        "counterparty": { "type": "string", "maxLength": 100 },
+        "principal": { "type": "number" },
+        "balance": { "type": "number" },
+        "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
+        "interestRate": { "type": "number" },
+        "installmentAmount": { "type": "number" },
+        "installmentsTotal": { "type": "integer" },
+        "installmentsPaid": { "type": "integer" },
+        "dueDay": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "lastPaidMonth": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["name", "direction", "counterparty", "principal", "balance", "currency", "ownerId"]
+    },
+    "GroceryReceipt": {
+      "title": "Grocery Receipt",
+      "description": "Scanned supermarket receipt with itemized products, linked transaction, and Storage photo URL.",
+      "type": "object",
+      "properties": {
+        "merchant": { "type": "string", "maxLength": 100 },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "total": { "type": "number" },
+        "currency": { "type": "string", "enum": ["PYG", "USD", "BRL"] },
+        "items": { "type": "array", "maxItems": 200 },
+        "receiptUrl": { "type": "string", "maxLength": 500 },
+        "transactionId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["merchant", "date", "total", "currency", "items", "receiptUrl", "transactionId", "ownerId"]
     }
   },
   "firestore": {
@@ -173,6 +254,26 @@
     "/budgets/{budgetId}": {
       "schema": "Budget",
       "description": "Monthly budgets per category."
+    },
+    "/assets/{assetId}": {
+      "schema": "Asset",
+      "description": "User assets contributing to net worth."
+    },
+    "/net_worth_snapshots/{snapshotId}": {
+      "schema": "NetWorthSnapshot",
+      "description": "Monthly net worth snapshots for historical evolution."
+    },
+    "/savings_goals/{goalId}": {
+      "schema": "SavingsGoal",
+      "description": "Savings goals with target dates and monthly contribution tracking."
+    },
+    "/debts/{debtId}": {
+      "schema": "Debt",
+      "description": "Debts owed by the user and loans owed to the user."
+    },
+    "/grocery_receipts/{receiptId}": {
+      "schema": "GroceryReceipt",
+      "description": "Scanned supermarket receipts and itemized grocery products."
     }
   }
 }

@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import type { Account, RecurringPayment } from '../../types';
 import type { RecurringPaymentPayload } from '../../lib/services';
-import { formatGs, parseStrictAmount } from '../../lib/format';
+import { formatMoney, normalizeCurrency, parseStrictAmount } from '../../lib/format';
 import { Button } from '../ui/Button';
 import { Modal } from './Modal';
 
 interface RecurringPaymentModalProps {
   isOpen: boolean;
   editingItem: RecurringPayment | null;
+  prefill?: Partial<RecurringPaymentPayload> | null;
   accounts: Account[];
   onClose: () => void;
   onSave: (
@@ -20,6 +21,7 @@ interface RecurringPaymentModalProps {
 export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
   isOpen,
   editingItem,
+  prefill,
   accounts,
   onClose,
   onSave,
@@ -33,7 +35,7 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
       setFormError(null);
       setIsSaving(false);
     }
-  }, [isOpen, editingItem]);
+  }, [isOpen, editingItem, prefill]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -44,6 +46,7 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
     const name = String(formData.get('name') || '').trim();
     const category = String(formData.get('category') || '').trim();
     const amount = parseStrictAmount(formData.get('amount'));
+    const currency = normalizeCurrency(String(formData.get('currency') || 'PYG'));
     const rawDueDay = String(formData.get('dueDay') || '').trim();
     const dueDay = Number(rawDueDay);
     const accountId = String(formData.get('accountId') || '').trim() || undefined;
@@ -65,7 +68,7 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
     setIsSaving(true);
     try {
       const err = await onSave(
-        { name, amount, dueDay, category, accountId, isActive },
+        { name, amount, dueDay, category, currency, accountId, isActive },
         editingItem
       );
       if (err) {
@@ -76,6 +79,13 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
     }
   };
 
+  const formKey = editingItem?.id || (prefill ? `prefill-${prefill.name || ''}-${prefill.amount || ''}` : 'new-recurring');
+  const defaultAccountId =
+    editingItem?.accountId ??
+    (prefill?.accountId && accounts.some((a) => a.id === prefill.accountId)
+      ? prefill.accountId
+      : '');
+
   return (
     <Modal
       isOpen={isOpen}
@@ -84,7 +94,7 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
       error={formError}
     >
       <form
-        key={editingItem?.id || 'new-recurring'}
+        key={formKey}
         onSubmit={handleSubmit}
         noValidate
         className="space-y-4"
@@ -95,22 +105,23 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
           </label>
           <input
             name="name"
-            defaultValue={editingItem?.name ?? ''}
+            defaultValue={editingItem?.name ?? prefill?.name ?? ''}
             required
             placeholder="Ej: Alquiler, ANDE, ESSAP, Internet, Colegio"
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
-              Monto (Gs)
+              Monto
             </label>
             <input
               type="number"
+              step="any"
               name="amount"
-              defaultValue={editingItem?.amount ?? ''}
+              defaultValue={editingItem?.amount ?? prefill?.amount ?? ''}
               required
               placeholder="Ej: 450000"
               className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
@@ -118,14 +129,34 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
           </div>
           <div>
             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
-              Día de Vencimiento (1-31)
+              Moneda
+            </label>
+            <select
+              name="currency"
+              defaultValue={normalizeCurrency(editingItem?.currency ?? prefill?.currency)}
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold appearance-none"
+            >
+              <option value="PYG" className="bg-slate-900 text-white">
+                PYG (Gs)
+              </option>
+              <option value="USD" className="bg-slate-900 text-white">
+                USD (US$)
+              </option>
+              <option value="BRL" className="bg-slate-900 text-white">
+                BRL (R$)
+              </option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Día Venc. (1-31)
             </label>
             <input
               type="number"
               min={1}
               max={31}
               name="dueDay"
-              defaultValue={editingItem?.dueDay ?? ''}
+              defaultValue={editingItem?.dueDay ?? prefill?.dueDay ?? ''}
               required
               placeholder="Ej: 10"
               className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
@@ -139,7 +170,7 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
           </label>
           <input
             name="category"
-            defaultValue={editingItem?.category ?? ''}
+            defaultValue={editingItem?.category ?? prefill?.category ?? ''}
             required
             placeholder="Ej: Servicios, Vivienda, Educación, Préstamo"
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
@@ -152,7 +183,7 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
           </label>
           <select
             name="accountId"
-            defaultValue={editingItem?.accountId ?? ''}
+            defaultValue={defaultAccountId}
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold appearance-none"
           >
             <option value="" className="bg-slate-900 text-slate-400">
@@ -160,7 +191,7 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
             </option>
             {accounts.map((acc) => (
               <option key={acc.id} value={acc.id} className="bg-slate-900 text-white">
-                {acc.name} ({formatGs(acc.balance)})
+                {acc.name} ({formatMoney(acc.balance, acc.currency)})
               </option>
             ))}
           </select>
@@ -170,7 +201,7 @@ export const RecurringPaymentModal: React.FC<RecurringPaymentModalProps> = ({
           <input
             type="checkbox"
             name="isActive"
-            defaultChecked={editingItem ? editingItem.isActive : true}
+            defaultChecked={editingItem ? editingItem.isActive : (prefill?.isActive ?? true)}
             className="w-5 h-5 rounded-lg border-white/10 bg-white/5 text-indigo-500 focus:ring-indigo-500/50"
           />
           <span className="text-sm font-bold text-slate-300">Pago activo este mes</span>

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -22,8 +22,10 @@ import {
   BrainCircuit,
   Calendar,
   ChevronRight,
+  HandCoins,
   LayoutDashboard,
   LogOut,
+  MessageCircle,
   PiggyBank,
   Plus,
   Radar,
@@ -35,7 +37,7 @@ import {
 } from 'lucide-react';
 import { format, parseISO, subMonths } from 'date-fns';
 import { auth, db } from './lib/firebase';
-import { cn, nextDueDate } from './lib/format';
+import { cn, DEFAULT_FX_RATES, nextDueDate, normalizeCurrency, toPYG } from './lib/format';
 import {
   getBrowserNotificationPermission,
   getBudgetAlerts,
@@ -48,47 +50,69 @@ import {
   notifyTodayAndTomorrowDues,
   setBrowserNotificationsEnabled,
 } from './lib/alerts';
+import { detectSubscriptions, type DetectedSubscription } from './lib/subscriptions';
+import { calculateEndOfMonthProjection } from './lib/projection';
 import {
   accountHasTransactions,
   confirmPendingTransaction,
+  contributeToSavingsGoal,
   createManualPendingTransaction,
   createUserProfile,
   deleteRecord,
+  ensureCurrentMonthNetWorthSnapshot,
   handleFirestoreError,
   loadSampleUserData,
   markRecurringPaymentPaid,
+  recordDebtPayment,
   regenerateUserRadarToken,
   rejectPendingTransaction,
   saveAccount,
+  saveAsset,
   saveBenefit,
   saveBudget,
   saveCard,
+  saveDebt,
   saveEnvelope,
+  saveGroceryReceipt,
   saveRecurringPayment,
+  saveSavingsGoal,
   saveTransaction,
   uploadReceiptImage,
   type AccountPayload,
+  type AssetPayload,
   type BenefitPayload,
   type BudgetPayload,
   type CardPayload,
   type ConfirmPendingOptions,
+  type DebtPayload,
   type EnvelopePayload,
   type RecurringPaymentPayload,
+  type SaveGroceryReceiptPayload,
+  type SavingsGoalPayload,
   type TransactionPayload,
 } from './lib/services';
 import type {
   Account,
   ActiveTab,
   ActiveWarranty,
+  Asset,
   Benefit,
   Budget,
   Card,
   ConfirmDialogState,
+  Debt,
+  DebtDirection,
   DeletableCollection,
   Envelope,
+  FinanceChatMessage,
+  FxRates,
+  GroceryReceipt,
   ModalState,
+  NetWorthSnapshot,
+  ParsedReceiptResponse,
   PendingTransaction,
   RecurringPayment,
+  SavingsGoal,
   ToastMessage,
   Transaction,
   UserProfile,
@@ -101,10 +125,14 @@ import { RadarTab } from './components/tabs/RadarTab';
 import { EnvelopesTab } from './components/tabs/EnvelopesTab';
 import { HistoryTab } from './components/tabs/HistoryTab';
 import { ControlTab } from './components/tabs/ControlTab';
+import { DebtsTab } from './components/tabs/DebtsTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
 import { AccountModal } from './components/modals/AccountModal';
+import { AssetModal } from './components/modals/AssetModal';
 import { CardModal } from './components/modals/CardModal';
 import { EnvelopeModal } from './components/modals/EnvelopeModal';
+import { SavingsGoalModal } from './components/modals/SavingsGoalModal';
+import { DebtModal } from './components/modals/DebtModal';
 import { BudgetModal } from './components/modals/BudgetModal';
 import { TransactionModal } from './components/modals/TransactionModal';
 import { BenefitModal } from './components/modals/BenefitModal';
@@ -113,6 +141,7 @@ import { ReceiptViewerModal } from './components/modals/ReceiptViewerModal';
 
 const StrategyTab = lazy(() => import('./components/tabs/StrategyTab'));
 const SupermarketTab = lazy(() => import('./components/tabs/SupermarketTab'));
+const AskTab = lazy(() => import('./components/tabs/AskTab'));
 
 function formatAuthError(error: unknown): string {
   const errObj = error as { code?: string; message?: string } | null;
@@ -145,19 +174,30 @@ export default function App() {
 
   // Data States
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [netWorthSnapshots, setNetWorthSnapshots] = useState<NetWorthSnapshot[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
   const [envelopes, setEnvelopes] = useState<Envelope[]>([]);
+  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
+  const [debts, setDebts] = useState<Debt[]>([]);
   const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
   const [benefits, setBenefits] = useState<Benefit[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [recurringPayments, setRecurringPayments] = useState<RecurringPayment[]>([]);
+  const [groceryReceipts, setGroceryReceipts] = useState<GroceryReceipt[]>([]);
+  const [fxRates, setFxRates] = useState<FxRates>(DEFAULT_FX_RATES);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
+  const [assetsLoaded, setAssetsLoaded] = useState(false);
+  const [debtsLoaded, setDebtsLoaded] = useState(false);
+  const [snapshotsLoaded, setSnapshotsLoaded] = useState(false);
   const [cardsLoaded, setCardsLoaded] = useState(false);
   const [recurringLoaded, setRecurringLoaded] = useState(false);
+  const [fxLoaded, setFxLoaded] = useState(false);
   const [isLoadingSampleData, setIsLoadingSampleData] = useState(false);
   const [sampleDataLoaded, setSampleDataLoaded] = useState(false);
   const [isRegeneratingToken, setIsRegeneratingToken] = useState(false);
+  const snapshotCheckedRef = useRef<string | null>(null);
 
   // Browser notification state
   const [browserNotificationsEnabled, setBrowserNotificationsEnabledState] = useState<boolean>(() =>
@@ -172,11 +212,17 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [modalState, setModalState] = useState<ModalState>(null);
+  const [recurringPrefill, setRecurringPrefill] = useState<Partial<RecurringPaymentPayload> | null>(
+    null
+  );
+  const [debtDefaultDirection, setDebtDefaultDirection] = useState<DebtDirection>('i_owe');
   const [viewingReceipt, setViewingReceipt] = useState<string | null>(null);
 
   // AI States
   const [aiStrategy, setAiStrategy] = useState<string | null>(null);
   const [isGeneratingStrategy, setIsGeneratingStrategy] = useState(false);
+  const [chatMessages, setChatMessages] = useState<FinanceChatMessage[]>([]);
+  const [isSendingChat, setIsSendingChat] = useState(false);
   const [manualScanText, setManualScanText] = useState('');
   const [isScanningManual, setIsScanningManual] = useState(false);
 
@@ -200,6 +246,7 @@ export default function App() {
 
   const closeModal = useCallback(() => {
     setModalState(null);
+    setRecurringPrefill(null);
   }, []);
 
   // Derived data (single 100-item transactions listener -> derive recent 10 via slice)
@@ -221,25 +268,48 @@ export default function App() {
   );
 
   const dueAlerts = useMemo(
-    () => getDueAlerts(cards, recurringPayments),
-    [cards, recurringPayments]
+    () => getDueAlerts(cards, recurringPayments, fxRates, new Date(), debts),
+    [cards, recurringPayments, fxRates, debts]
   );
 
   const budgetAlerts = useMemo(
-    () => getBudgetAlerts(budgets, allTransactions),
-    [budgets, allTransactions]
+    () => getBudgetAlerts(budgets, allTransactions, fxRates),
+    [budgets, allTransactions, fxRates]
+  );
+
+  const detectedSubscriptions = useMemo(
+    () => detectSubscriptions(allTransactions, fxRates),
+    [allTransactions, fxRates]
+  );
+
+  const subscriptionAlerts = useMemo(
+    () => detectedSubscriptions.filter((sub) => sub.hasPriceIncrease),
+    [detectedSubscriptions]
   );
 
   const dailyTip = useMemo(
-    () => getDailyTip(allTransactions, benefits),
-    [allTransactions, benefits]
+    () => getDailyTip(allTransactions, benefits, fxRates),
+    [allTransactions, benefits, fxRates]
+  );
+
+  const endOfMonthProjection = useMemo(
+    () =>
+      calculateEndOfMonthProjection({
+        accounts,
+        cards,
+        recurringPayments,
+        debts,
+        allTransactions,
+        fxRates,
+      }),
+    [accounts, cards, recurringPayments, debts, allTransactions, fxRates]
   );
 
   // Daily browser notifications on app open for today/tomorrow dues
   useEffect(() => {
-    if (!user || !cardsLoaded || !recurringLoaded || !browserNotificationsEnabled) return;
+    if (!user || !cardsLoaded || !recurringLoaded || !debtsLoaded || !browserNotificationsEnabled) return;
     notifyTodayAndTomorrowDues(dueAlerts);
-  }, [user, cardsLoaded, recurringLoaded, browserNotificationsEnabled, dueAlerts]);
+  }, [user, cardsLoaded, recurringLoaded, debtsLoaded, browserNotificationsEnabled, dueAlerts]);
 
   // Auth Listener
   useEffect(() => {
@@ -251,33 +321,98 @@ export default function App() {
       } else {
         setUserProfile(null);
         setAccounts([]);
+        setAssets([]);
+        setNetWorthSnapshots([]);
         setCards([]);
         setEnvelopes([]);
+        setSavingsGoals([]);
+        setDebts([]);
         setAllTransactions([]);
         setPendingTransactions([]);
         setBenefits([]);
         setBudgets([]);
         setRecurringPayments([]);
+        setGroceryReceipts([]);
+        setFxRates(DEFAULT_FX_RATES);
         setAccountsLoaded(false);
+        setAssetsLoaded(false);
+        setDebtsLoaded(false);
+        setSnapshotsLoaded(false);
         setCardsLoaded(false);
         setRecurringLoaded(false);
+        setFxLoaded(false);
         setSampleDataLoaded(false);
+        setChatMessages([]);
+        snapshotCheckedRef.current = null;
       }
     });
     return () => unsubscribe();
   }, []);
+
+  // Fetch FX rates once per session when authenticated
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    setFxLoaded(false);
+
+    (async () => {
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/fx', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as Partial<FxRates>;
+        if (
+          !cancelled &&
+          typeof data.USD === 'number' &&
+          Number.isFinite(data.USD) &&
+          data.USD > 0 &&
+          typeof data.BRL === 'number' &&
+          Number.isFinite(data.BRL) &&
+          data.BRL > 0
+        ) {
+          setFxRates({
+            USD: data.USD,
+            BRL: data.BRL,
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        console.error('FX fetch failed:', err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!cancelled) {
+          setFxLoaded(true);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   // Firestore Real-time Sync (deduplicated transactions subscription)
   useEffect(() => {
     if (!user) return;
     setAppError(null);
     setAccountsLoaded(false);
+    setAssetsLoaded(false);
+    setDebtsLoaded(false);
+    setSnapshotsLoaded(false);
     setCardsLoaded(false);
     setRecurringLoaded(false);
 
     const qAccounts = query(collection(db, 'accounts'), where('ownerId', '==', user.uid));
+    const qAssets = query(collection(db, 'assets'), where('ownerId', '==', user.uid));
+    const qSnapshots = query(
+      collection(db, 'net_worth_snapshots'),
+      where('ownerId', '==', user.uid)
+    );
     const qCards = query(collection(db, 'cards'), where('ownerId', '==', user.uid));
     const qEnvelopes = query(collection(db, 'envelopes'), where('ownerId', '==', user.uid));
+    const qSavingsGoals = query(collection(db, 'savings_goals'), where('ownerId', '==', user.uid));
+    const qDebts = query(collection(db, 'debts'), where('ownerId', '==', user.uid));
     const qAllTransactions = query(
       collection(db, 'transactions'),
       where('ownerId', '==', user.uid),
@@ -293,6 +428,10 @@ export default function App() {
     const qBudgets = query(collection(db, 'budgets'), where('ownerId', '==', user.uid));
     const qRecurring = query(
       collection(db, 'recurring_payments'),
+      where('ownerId', '==', user.uid)
+    );
+    const qGroceryReceipts = query(
+      collection(db, 'grocery_receipts'),
       where('ownerId', '==', user.uid)
     );
     const userDocRef = doc(db, 'users', user.uid);
@@ -324,6 +463,32 @@ export default function App() {
       }
     );
 
+    const unsubAssets = onSnapshot(
+      qAssets,
+      (snap) => {
+        setAssets(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Asset));
+        setAssetsLoaded(true);
+      },
+      (err) => {
+        setAssetsLoaded(true);
+        handleFirestoreError(err, 'list', 'assets', user, setAppError);
+      }
+    );
+
+    const unsubSnapshots = onSnapshot(
+      qSnapshots,
+      (snap) => {
+        setNetWorthSnapshots(
+          snap.docs.map((d) => ({ id: d.id, ...d.data() }) as NetWorthSnapshot)
+        );
+        setSnapshotsLoaded(true);
+      },
+      (err) => {
+        setSnapshotsLoaded(true);
+        handleFirestoreError(err, 'list', 'net_worth_snapshots', user, setAppError);
+      }
+    );
+
     const unsubCards = onSnapshot(
       qCards,
       (snap) => {
@@ -340,6 +505,24 @@ export default function App() {
       qEnvelopes,
       (snap) => setEnvelopes(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Envelope)),
       (err) => handleFirestoreError(err, 'list', 'envelopes', user, setAppError)
+    );
+
+    const unsubSavingsGoals = onSnapshot(
+      qSavingsGoals,
+      (snap) => setSavingsGoals(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as SavingsGoal)),
+      (err) => handleFirestoreError(err, 'list', 'savings_goals', user, setAppError)
+    );
+
+    const unsubDebts = onSnapshot(
+      qDebts,
+      (snap) => {
+        setDebts(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Debt));
+        setDebtsLoaded(true);
+      },
+      (err) => {
+        setDebtsLoaded(true);
+        handleFirestoreError(err, 'list', 'debts', user, setAppError);
+      }
     );
 
     const unsubAllTransactions = onSnapshot(
@@ -383,16 +566,29 @@ export default function App() {
       }
     );
 
+    const unsubGroceryReceipts = onSnapshot(
+      qGroceryReceipts,
+      (snap) => {
+        setGroceryReceipts(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as GroceryReceipt));
+      },
+      (err) => handleFirestoreError(err, 'list', 'grocery_receipts', user, setAppError)
+    );
+
     return () => {
       unsubProfile();
       unsubAccounts();
+      unsubAssets();
+      unsubSnapshots();
       unsubCards();
       unsubEnvelopes();
+      unsubSavingsGoals();
+      unsubDebts();
       unsubAllTransactions();
       unsubPending();
       unsubBenefits();
       unsubBudgets();
       unsubRecurring();
+      unsubGroceryReceipts();
     };
   }, [user]);
 
@@ -472,6 +668,25 @@ export default function App() {
     } catch (err) {
       let msg = 'No se pudo guardar la cuenta.';
       handleFirestoreError(err, 'write', 'accounts', user, (m) => {
+        msg = m;
+      });
+      return msg;
+    }
+  };
+
+  const handleSaveAsset = async (
+    payload: AssetPayload,
+    existingItem?: Asset | null
+  ): Promise<string | null> => {
+    if (!user) return 'Sesión no disponible.';
+    try {
+      await saveAsset(user.uid, payload, existingItem);
+      closeModal();
+      showToast(existingItem ? 'Activo actualizado.' : 'Activo guardado.', 'success');
+      return null;
+    } catch (err) {
+      let msg = 'No se pudo guardar el activo.';
+      handleFirestoreError(err, 'write', 'assets', user, (m) => {
         msg = m;
       });
       return msg;
@@ -593,6 +808,86 @@ export default function App() {
     }
   };
 
+  const handleSaveSavingsGoal = async (
+    payload: SavingsGoalPayload,
+    existingItem?: SavingsGoal | null
+  ): Promise<string | null> => {
+    if (!user) return 'Sesión no disponible.';
+    try {
+      await saveSavingsGoal(user.uid, payload, existingItem);
+      closeModal();
+      showToast(existingItem ? 'Meta actualizada.' : 'Meta de ahorro creada.', 'success');
+      return null;
+    } catch (err) {
+      let msg = 'No se pudo guardar la meta de ahorro.';
+      handleFirestoreError(err, 'write', 'savings_goals', user, (m) => {
+        msg = m;
+      });
+      return msg;
+    }
+  };
+
+  const handleContributeSavingsGoal = async (goal: SavingsGoal, amount: number): Promise<void> => {
+    if (!user) return;
+    setAppError(null);
+    try {
+      await contributeToSavingsGoal(user.uid, goal, amount, accounts);
+      showToast(
+        goal.accountId
+          ? `Aporte registrado en "${goal.name}" y descontado de la cuenta.`
+          : `Aporte registrado en "${goal.name}".`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, 'write', 'savings_goals', user, (msg) => {
+        setAppError(msg);
+        showToast(msg, 'error');
+      });
+    }
+  };
+
+  const handleSaveDebt = async (
+    payload: DebtPayload,
+    existingItem?: Debt | null
+  ): Promise<string | null> => {
+    if (!user) return 'Sesión no disponible.';
+    try {
+      await saveDebt(user.uid, payload, existingItem);
+      closeModal();
+      showToast(existingItem ? 'Deuda actualizada.' : 'Registro guardado.', 'success');
+      return null;
+    } catch (err) {
+      let msg = 'No se pudo guardar la deuda.';
+      handleFirestoreError(err, 'write', 'debts', user, (m) => {
+        msg = m;
+      });
+      return msg;
+    }
+  };
+
+  const handleRecordDebtPayment = async (
+    debt: Debt,
+    amount: number,
+    accountId: string
+  ): Promise<void> => {
+    if (!user) return;
+    setAppError(null);
+    try {
+      await recordDebtPayment(user.uid, debt, amount, accountId, accounts);
+      showToast(
+        debt.direction === 'i_owe'
+          ? `Pago registrado en "${debt.name}" y descontado de la cuenta.`
+          : `Cobro registrado en "${debt.name}" y acreditado en la cuenta.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, 'write', 'debts', user, (msg) => {
+        setAppError(msg);
+        showToast(msg, 'error');
+      });
+    }
+  };
+
   const handleSaveBenefit = async (
     payload: BenefitPayload,
     existingId?: string
@@ -655,6 +950,7 @@ export default function App() {
         user.uid,
         {
           amount: payload.amount,
+          currency: payload.currency,
           description: payload.description,
           category: payload.category,
           merchant: payload.merchant,
@@ -678,6 +974,67 @@ export default function App() {
       });
       return msg;
     }
+  };
+
+  const handleScanReceipt = async (
+    imageBase64: string,
+    mimeType: string
+  ): Promise<ParsedReceiptResponse> => {
+    if (!auth.currentUser) {
+      throw new Error('Sesión no disponible.');
+    }
+    const idToken = await auth.currentUser.getIdToken();
+    const response = await fetch('/api/ai/receipt', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ imageBase64, mimeType }),
+    });
+
+    if (!response.ok) {
+      const errorData = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errorData.error || `Error al leer el ticket (${response.status})`);
+    }
+
+    return (await response.json()) as ParsedReceiptResponse;
+  };
+
+  const handleSaveGroceryReceipt = async (
+    payload: SaveGroceryReceiptPayload,
+    file: File
+  ): Promise<boolean> => {
+    if (!user) return false;
+    setAppError(null);
+    try {
+      await saveGroceryReceipt(user.uid, payload, file, accounts, cards);
+      showToast(
+        `Ticket de ${payload.merchant} guardado y gasto registrado en Supermercado.`,
+        'success'
+      );
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, 'write', 'grocery_receipts', user, (msg) => {
+        setAppError(msg);
+        showToast(msg, 'error');
+      });
+      return false;
+    }
+  };
+
+  const handleConvertSubscriptionToRecurring = (sub: DetectedSubscription) => {
+    setRecurringPrefill({
+      name: sub.name,
+      amount: sub.monthlyAmount,
+      currency: sub.currency,
+      dueDay: sub.suggestedDueDay,
+      category: sub.category || 'Servicios',
+      accountId:
+        sub.accountId && accounts.some((a) => a.id === sub.accountId) ? sub.accountId : undefined,
+      isActive: true,
+    });
+    setModalState({ type: 'recurring', item: null });
   };
 
   // Delete with custom ConfirmModal (+ account transaction check)
@@ -827,11 +1184,76 @@ export default function App() {
     }
   };
 
-  // Financial totals
-  const totalPatrimonio = accounts.reduce((acc, curr) => acc + curr.balance, 0);
-  const totalDeuda = cards.reduce((acc, curr) => acc + curr.currentBalance, 0);
-  const totalReservado = envelopes.reduce((acc, curr) => acc + curr.currentAmount, 0);
-  const saldoLibreReal = totalPatrimonio - totalReservado;
+  // Financial totals (all converted to PYG using current FX rates)
+  const totalCuentas = useMemo(
+    () => accounts.reduce((acc, curr) => acc + toPYG(curr.balance, curr.currency, fxRates), 0),
+    [accounts, fxRates]
+  );
+  const totalActivos = useMemo(
+    () => assets.reduce((acc, curr) => acc + toPYG(curr.value, curr.currency, fxRates), 0),
+    [assets, fxRates]
+  );
+  const totalDeuda = useMemo(
+    () => cards.reduce((acc, curr) => acc + toPYG(curr.currentBalance, curr.currency, fxRates), 0),
+    [cards, fxRates]
+  );
+  const totalDeudasIOwe = useMemo(
+    () =>
+      debts
+        .filter((d) => d.direction === 'i_owe')
+        .reduce((acc, d) => acc + toPYG(d.balance, d.currency, fxRates), 0),
+    [debts, fxRates]
+  );
+  const totalDeudasOwedToMe = useMemo(
+    () =>
+      debts
+        .filter((d) => d.direction === 'owed_to_me')
+        .reduce((acc, d) => acc + toPYG(d.balance, d.currency, fxRates), 0),
+    [debts, fxRates]
+  );
+  const patrimonioNeto =
+    totalCuentas + totalActivos + totalDeudasOwedToMe - totalDeuda - totalDeudasIOwe;
+  const totalReservado = useMemo(
+    () => envelopes.reduce((acc, curr) => acc + curr.currentAmount, 0),
+    [envelopes]
+  );
+  const saldoLibreReal = totalCuentas - totalReservado;
+
+  // Auto-create current month's net worth snapshot once all base data is loaded
+  useEffect(() => {
+    if (
+      !user ||
+      !accountsLoaded ||
+      !cardsLoaded ||
+      !assetsLoaded ||
+      !debtsLoaded ||
+      !snapshotsLoaded ||
+      !fxLoaded
+    ) {
+      return;
+    }
+    const currentMonthKey = format(new Date(), 'yyyy-MM');
+    const checkKey = `${user.uid}:${currentMonthKey}`;
+    if (snapshotCheckedRef.current === checkKey) return;
+
+    const alreadyExists = netWorthSnapshots.some((s) => s.month === currentMonthKey);
+    snapshotCheckedRef.current = checkKey;
+    if (alreadyExists) return;
+
+    ensureCurrentMonthNetWorthSnapshot(user.uid, currentMonthKey, patrimonioNeto).catch((err) => {
+      console.error('Snapshot creation failed:', err instanceof Error ? err.message : String(err));
+    });
+  }, [
+    user,
+    accountsLoaded,
+    cardsLoaded,
+    assetsLoaded,
+    debtsLoaded,
+    snapshotsLoaded,
+    fxLoaded,
+    netWorthSnapshots,
+    patrimonioNeto,
+  ]);
 
   // AI Strategy Generation (current month transactions + category/tag totals + cards dueDate)
   const generateAIStrategy = async () => {
@@ -858,22 +1280,26 @@ export default function App() {
       const currentMonthByCategory = getMonthlyExpensesByCategory(
         allTransactions,
         currentYear,
-        currentMonth
+        currentMonth,
+        fxRates
       );
       const previousMonthByCategory = getMonthlyExpensesByCategory(
         allTransactions,
         prevDate.getFullYear(),
-        prevDate.getMonth()
+        prevDate.getMonth(),
+        fxRates
       );
       const currentMonthByMerchant = getMonthlyExpensesByMerchant(
         allTransactions,
         currentYear,
-        currentMonth
+        currentMonth,
+        fxRates
       );
       const previousMonthByMerchant = getMonthlyExpensesByMerchant(
         allTransactions,
         prevDate.getFullYear(),
-        prevDate.getMonth()
+        prevDate.getMonth(),
+        fxRates
       );
 
       const totalsByCategory: Record<string, { income: number; expense: number; net: number }> = {};
@@ -881,37 +1307,49 @@ export default function App() {
 
       for (const t of currentMonthTransactions) {
         const cat = t.category || 'Sin categoría';
+        const amountPyg = toPYG(t.amount, t.currency, fxRates);
         if (!totalsByCategory[cat]) {
           totalsByCategory[cat] = { income: 0, expense: 0, net: 0 };
         }
-        if (t.amount >= 0) {
-          totalsByCategory[cat].income += t.amount;
+        if (amountPyg >= 0) {
+          totalsByCategory[cat].income += amountPyg;
         } else {
-          totalsByCategory[cat].expense += Math.abs(t.amount);
+          totalsByCategory[cat].expense += Math.abs(amountPyg);
         }
-        totalsByCategory[cat].net += t.amount;
+        totalsByCategory[cat].net += amountPyg;
 
         for (const tag of t.tags || []) {
           if (!totalsByTag[tag]) {
             totalsByTag[tag] = { income: 0, expense: 0, net: 0 };
           }
-          if (t.amount >= 0) {
-            totalsByTag[tag].income += t.amount;
+          if (amountPyg >= 0) {
+            totalsByTag[tag].income += amountPyg;
           } else {
-            totalsByTag[tag].expense += Math.abs(t.amount);
+            totalsByTag[tag].expense += Math.abs(amountPyg);
           }
-          totalsByTag[tag].net += t.amount;
+          totalsByTag[tag].net += amountPyg;
         }
       }
 
       const context = {
         month: currentMonthKey,
         previousMonth: previousMonthKey,
+        fxRates,
         accounts: accounts.map((a) => ({
           id: a.id,
           name: a.name,
           balance: a.balance,
+          currency: normalizeCurrency(a.currency),
+          balancePYG: toPYG(a.balance, a.currency, fxRates),
           type: a.type,
+        })),
+        assets: assets.map((a) => ({
+          id: a.id,
+          name: a.name,
+          type: a.type,
+          value: a.value,
+          currency: normalizeCurrency(a.currency),
+          valuePYG: toPYG(a.value, a.currency, fxRates),
         })),
         cards: cards.map((c) => {
           const nextDue = nextDueDate(c, now);
@@ -921,8 +1359,11 @@ export default function App() {
             dueDate: nextDue ? format(nextDue, 'yyyy-MM-dd') : c.dueDate,
             closingDay: c.closingDay,
             dueDay: c.dueDay,
+            currency: normalizeCurrency(c.currency),
             limit: c.limit,
+            limitPYG: toPYG(c.limit, c.currency, fxRates),
             currentBalance: c.currentBalance,
+            currentBalancePYG: toPYG(c.currentBalance, c.currency, fxRates),
           };
         }),
         budgets: budgets.map((b) => {
@@ -941,6 +1382,8 @@ export default function App() {
           .map((rp) => ({
             name: rp.name,
             amount: rp.amount,
+            currency: normalizeCurrency(rp.currency),
+            amountPYG: toPYG(rp.amount, rp.currency, fxRates),
             dueDay: rp.dueDay,
             category: rp.category,
             lastPaidMonth: rp.lastPaidMonth,
@@ -962,8 +1405,40 @@ export default function App() {
           targetAmount: e.targetAmount,
           category: e.category,
         })),
-        totalPatrimonio,
+        savingsGoals: savingsGoals.map((g) => ({
+          name: g.name,
+          currentAmount: g.currentAmount,
+          targetAmount: g.targetAmount,
+          currency: normalizeCurrency(g.currency),
+          currentAmountPYG: toPYG(g.currentAmount, g.currency, fxRates),
+          targetAmountPYG: toPYG(g.targetAmount, g.currency, fxRates),
+          targetDate: g.targetDate,
+        })),
+        debts: debts.map((d) => ({
+          name: d.name,
+          direction: d.direction,
+          counterparty: d.counterparty,
+          principal: d.principal,
+          balance: d.balance,
+          currency: normalizeCurrency(d.currency),
+          principalPYG: toPYG(d.principal, d.currency, fxRates),
+          balancePYG: toPYG(d.balance, d.currency, fxRates),
+          interestRate: d.interestRate,
+          installmentAmount: d.installmentAmount,
+          installmentAmountPYG: d.installmentAmount
+            ? toPYG(d.installmentAmount, d.currency, fxRates)
+            : undefined,
+          installmentsTotal: d.installmentsTotal,
+          installmentsPaid: d.installmentsPaid,
+          dueDay: d.dueDay,
+          lastPaidMonth: d.lastPaidMonth,
+        })),
+        patrimonioNeto,
+        totalCuentas,
+        totalActivos,
         totalDeuda,
+        totalDeudasIOwe,
+        totalDeudasOwedToMe,
         totalReservado,
         saldoLibreReal,
         currentMonthByCategory,
@@ -974,6 +1449,8 @@ export default function App() {
           date: t.date,
           desc: t.description,
           amount: t.amount,
+          currency: normalizeCurrency(t.currency),
+          amountPYG: toPYG(t.amount, t.currency, fxRates),
           type: t.type,
           category: t.category,
           merchant: t.merchant,
@@ -985,6 +1462,7 @@ export default function App() {
           item: w.item,
           expires: w.expiryDate,
         })),
+        endOfMonthProjection,
       };
 
       const response = await fetch('/api/ai/strategy', {
@@ -1024,6 +1502,51 @@ export default function App() {
       setAiStrategy(`Error en el Cerebro Financiero: ${userMessage}`);
     } finally {
       setIsGeneratingStrategy(false);
+    }
+  };
+
+  const handleSendChatMessage = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || isSendingChat) return;
+    if (!auth.currentUser) {
+      showToast('Debes iniciar sesión para chatear con tus finanzas.', 'error');
+      return;
+    }
+
+    const previousMessages = chatMessages;
+    const userMessage: FinanceChatMessage = { role: 'user', text };
+    const nextMessages: FinanceChatMessage[] = [...previousMessages, userMessage].slice(-20);
+
+    setChatMessages(nextMessages);
+    setIsSendingChat(true);
+
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const response = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ messages: nextMessages }),
+      });
+
+      const data = (await response.json()) as { reply?: string; error?: string };
+      if (!response.ok) {
+        throw new Error(data.error || `Error del servidor: ${response.status}`);
+      }
+
+      const replyText =
+        data.reply?.trim() || 'No pude generar una respuesta clara con los datos disponibles.';
+      const modelMessage: FinanceChatMessage = { role: 'model', text: replyText };
+      setChatMessages([...nextMessages, modelMessage].slice(-20));
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'No se pudo consultar al asistente financiero.';
+      setChatMessages(previousMessages);
+      showToast(message, 'error');
+    } finally {
+      setIsSendingChat(false);
     }
   };
 
@@ -1130,11 +1653,23 @@ export default function App() {
             label="Estrategia IA"
           />
           <NavItem
+            active={activeTab === 'ask'}
+            onClick={() => setActiveTab('ask')}
+            icon={MessageCircle}
+            label="Preguntar"
+          />
+          <NavItem
             active={activeTab === 'control'}
             onClick={() => setActiveTab('control')}
             icon={Calendar}
             label="Control"
             badge={dueAlerts.length}
+          />
+          <NavItem
+            active={activeTab === 'debts'}
+            onClick={() => setActiveTab('debts')}
+            icon={HandCoins}
+            label="Deudas"
           />
           <NavItem
             active={activeTab === 'settings'}
@@ -1204,10 +1739,22 @@ export default function App() {
                     <span className="font-light">FINANCIERO</span>
                   </>
                 )}
+                {activeTab === 'ask' && (
+                  <>
+                    <span className="text-indigo-400">PREGUNTAR</span>{' '}
+                    <span className="font-light">A TUS FINANZAS</span>
+                  </>
+                )}
                 {activeTab === 'control' && (
                   <>
                     <span className="text-indigo-400">CONTROL</span>{' '}
                     <span className="font-light">DE VENCIMIENTOS</span>
+                  </>
+                )}
+                {activeTab === 'debts' && (
+                  <>
+                    <span className="text-indigo-400">DEUDAS</span>{' '}
+                    <span className="font-light">Y PRÉSTAMOS</span>
                   </>
                 )}
                 {activeTab === 'settings' && (
@@ -1273,16 +1820,25 @@ export default function App() {
           {activeTab === 'dashboard' && (
             <DashboardTab
               accounts={accounts}
+              assets={assets}
               cards={cards}
+              netWorthSnapshots={netWorthSnapshots}
+              fxRates={fxRates}
               dueAlerts={dueAlerts}
               budgetAlerts={budgetAlerts}
+              subscriptionAlerts={subscriptionAlerts}
               dailyTip={dailyTip}
               allTransactions={allTransactions}
               recentTransactions={recentTransactions}
               benefits={benefits}
-              totalPatrimonio={totalPatrimonio}
+              patrimonioNeto={patrimonioNeto}
+              totalCuentas={totalCuentas}
+              totalActivos={totalActivos}
               totalDeuda={totalDeuda}
+              totalDeudasIOwe={totalDeudasIOwe}
+              totalDeudasOwedToMe={totalDeudasOwedToMe}
               saldoLibreReal={saldoLibreReal}
+              endOfMonthProjection={endOfMonthProjection}
               accountsLoaded={accountsLoaded}
               sampleDataLoaded={sampleDataLoaded}
               isLoadingSampleData={isLoadingSampleData}
@@ -1290,7 +1846,11 @@ export default function App() {
               onOpenAccountModal={(acc) =>
                 setModalState({ type: 'account', item: acc ?? null })
               }
+              onOpenAssetModal={(asset) =>
+                setModalState({ type: 'asset', item: asset ?? null })
+              }
               onOpenControl={() => setActiveTab('control')}
+              onOpenDebts={() => setActiveTab('debts')}
               onOpenSupermarket={() => setActiveTab('supermarket')}
               onOpenEnvelopes={() => setActiveTab('envelopes')}
               onOpenRadar={() => setActiveTab('radar')}
@@ -1308,14 +1868,21 @@ export default function App() {
             >
               <SupermarketTab
                 allTransactions={allTransactions}
+                groceryReceipts={groceryReceipts}
+                accounts={accounts}
+                cards={cards}
                 benefits={benefits}
+                fxRates={fxRates}
                 onBack={() => setActiveTab('dashboard')}
+                onScanReceipt={handleScanReceipt}
+                onSaveGroceryReceipt={handleSaveGroceryReceipt}
                 onOpenBenefitModal={(benefit) =>
                   setModalState({ type: 'benefit', item: benefit ?? null })
                 }
                 onOpenTransactionModal={(tx) =>
                   setModalState({ type: 'transaction', item: tx ?? null })
                 }
+                onNotify={showToast}
               />
             </Suspense>
           )}
@@ -1343,13 +1910,21 @@ export default function App() {
             <EnvelopesTab
               envelopes={envelopes}
               budgets={budgets}
+              savingsGoals={savingsGoals}
+              accounts={accounts}
               allTransactions={allTransactions}
+              fxRates={fxRates}
               onOpenEnvelopeModal={(env) =>
                 setModalState({ type: 'envelope', item: env ?? null })
               }
               onOpenBudgetModal={(budget) =>
                 setModalState({ type: 'budget', item: budget ?? null })
               }
+              onOpenSavingsGoalModal={(goal) =>
+                setModalState({ type: 'savings_goal', item: goal ?? null })
+              }
+              onContributeSavingsGoal={handleContributeSavingsGoal}
+              onNotify={showToast}
             />
           )}
 
@@ -1358,6 +1933,7 @@ export default function App() {
               allTransactions={allTransactions}
               accounts={accounts}
               cards={cards}
+              fxRates={fxRates}
               onOpenTransactionModal={(tx) =>
                 setModalState({ type: 'transaction', item: tx ?? null })
               }
@@ -1381,17 +1957,58 @@ export default function App() {
             </Suspense>
           )}
 
+          {activeTab === 'ask' && (
+            <Suspense
+              fallback={
+                <div className="py-20 text-center text-xs font-black uppercase tracking-widest text-slate-500">
+                  Cargando Chat Financiero...
+                </div>
+              }
+            >
+              <AskTab
+                messages={chatMessages}
+                isSending={isSendingChat}
+                onSendMessage={handleSendChatMessage}
+                onClearChat={() => setChatMessages([])}
+              />
+            </Suspense>
+          )}
+
           {activeTab === 'control' && (
             <ControlTab
               cards={cards}
               accounts={accounts}
               recurringPayments={recurringPayments}
+              detectedSubscriptions={detectedSubscriptions}
+              debts={debts}
+              fxRates={fxRates}
               onOpenCardModal={(card) => setModalState({ type: 'card', item: card ?? null })}
-              onOpenRecurringModal={(payment) =>
-                setModalState({ type: 'recurring', item: payment ?? null })
-              }
+              onOpenRecurringModal={(payment) => {
+                setRecurringPrefill(null);
+                setModalState({ type: 'recurring', item: payment ?? null });
+              }}
+              onConvertSubscriptionToRecurring={handleConvertSubscriptionToRecurring}
+              onOpenDebtModal={(debt) => {
+                setDebtDefaultDirection(debt?.direction ?? 'i_owe');
+                setModalState({ type: 'debt', item: debt ?? null });
+              }}
               onMarkRecurringPaid={handleMarkRecurringPaid}
+              onRecordDebtPayment={handleRecordDebtPayment}
               onOpenStrategy={() => setActiveTab('strategy')}
+              onNotify={showToast}
+            />
+          )}
+
+          {activeTab === 'debts' && (
+            <DebtsTab
+              debts={debts}
+              accounts={accounts}
+              fxRates={fxRates}
+              onOpenDebtModal={(debt, direction) => {
+                setDebtDefaultDirection(direction ?? debt?.direction ?? 'i_owe');
+                setModalState({ type: 'debt', item: debt ?? null });
+              }}
+              onRecordDebtPayment={handleRecordDebtPayment}
               onNotify={showToast}
             />
           )}
@@ -1400,6 +2017,7 @@ export default function App() {
             <SettingsTab
               user={user}
               userProfile={userProfile}
+              fxRates={fxRates}
               isRegeneratingToken={isRegeneratingToken}
               browserNotificationsEnabled={browserNotificationsEnabled}
               browserNotificationPermission={browserNotificationPermission}
@@ -1425,6 +2043,14 @@ export default function App() {
           onDelete={(acc) => requestDelete('accounts', acc.id, acc.name)}
         />
 
+        <AssetModal
+          isOpen={modalState?.type === 'asset'}
+          editingItem={modalState?.type === 'asset' ? modalState.item : null}
+          onClose={closeModal}
+          onSave={handleSaveAsset}
+          onDelete={(asset) => requestDelete('assets', asset.id, asset.name)}
+        />
+
         <CardModal
           isOpen={modalState?.type === 'card'}
           editingItem={modalState?.type === 'card' ? modalState.item : null}
@@ -1439,6 +2065,24 @@ export default function App() {
           onClose={closeModal}
           onSave={handleSaveEnvelope}
           onDelete={(env) => requestDelete('envelopes', env.id, env.name)}
+        />
+
+        <SavingsGoalModal
+          isOpen={modalState?.type === 'savings_goal'}
+          editingItem={modalState?.type === 'savings_goal' ? modalState.item : null}
+          accounts={accounts}
+          onClose={closeModal}
+          onSave={handleSaveSavingsGoal}
+          onDelete={(goal) => requestDelete('savings_goals', goal.id, goal.name)}
+        />
+
+        <DebtModal
+          isOpen={modalState?.type === 'debt'}
+          editingItem={modalState?.type === 'debt' ? modalState.item : null}
+          defaultDirection={debtDefaultDirection}
+          onClose={closeModal}
+          onSave={handleSaveDebt}
+          onDelete={(debt) => requestDelete('debts', debt.id, debt.name)}
         />
 
         <TransactionModal
@@ -1462,6 +2106,7 @@ export default function App() {
         <RecurringPaymentModal
           isOpen={modalState?.type === 'recurring'}
           editingItem={modalState?.type === 'recurring' ? modalState.item : null}
+          prefill={modalState?.type === 'recurring' && !modalState.item ? recurringPrefill : null}
           accounts={accounts}
           onClose={closeModal}
           onSave={handleSaveRecurringPayment}
@@ -1480,8 +2125,8 @@ export default function App() {
         />
       </main>
 
-      {/* Bottom Navigation Mobile (includes Control tab with Calendar icon) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900/40 backdrop-blur-2xl border-t border-white/5 px-2 sm:px-6 py-3 flex items-center justify-between z-50">
+      {/* Bottom Navigation Mobile (includes Control & Debts) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900/40 backdrop-blur-2xl border-t border-white/5 px-1.5 sm:px-4 py-2.5 flex items-center justify-between z-50">
         <NavIconButton
           active={activeTab === 'dashboard'}
           onClick={() => setActiveTab('dashboard')}
@@ -1501,21 +2146,33 @@ export default function App() {
           icon={PiggyBank}
           label="Sobres"
         />
-        <div className="relative -top-8">
+        <NavIconButton
+          active={activeTab === 'debts'}
+          onClick={() => setActiveTab('debts')}
+          icon={HandCoins}
+          label="Deudas"
+        />
+        <div className="relative -top-6">
           <button
             type="button"
             onClick={() => setActiveTab('strategy')}
             aria-label="Estrategia IA"
             className={cn(
-              'w-14 h-14 rounded-full flex items-center justify-center shadow-2xl transition-all active:scale-90',
+              'w-12 h-12 rounded-full flex items-center justify-center shadow-2xl transition-all active:scale-90',
               activeTab === 'strategy'
                 ? 'bg-indigo-600 text-white shadow-indigo-500/40'
                 : 'bg-slate-900 text-slate-400 border border-white/10 backdrop-blur-xl'
             )}
           >
-            <BrainCircuit size={28} />
+            <BrainCircuit size={24} />
           </button>
         </div>
+        <NavIconButton
+          active={activeTab === 'ask'}
+          onClick={() => setActiveTab('ask')}
+          icon={MessageCircle}
+          label="Preguntar"
+        />
         <NavIconButton
           active={activeTab === 'history'}
           onClick={() => setActiveTab('history')}
@@ -1606,11 +2263,11 @@ const NavIconButton: React.FC<NavIconButtonProps> = ({
     aria-label={label}
     title={label}
     className={cn(
-      'relative p-2.5 sm:p-3 rounded-2xl transition-all active:scale-95',
+      'relative p-1.5 sm:p-2.5 rounded-2xl transition-all active:scale-95',
       active ? 'text-indigo-400' : 'text-slate-500 hover:text-slate-300'
     )}
   >
-    <Icon size={22} />
+    <Icon size={18} />
     {badge ? (
       <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-indigo-500 text-[9px] font-black text-white rounded-full flex items-center justify-center border border-slate-950">
         {badge > 9 ? '9+' : badge}

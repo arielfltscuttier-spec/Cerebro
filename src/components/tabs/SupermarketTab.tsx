@@ -1,12 +1,20 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  AlertTriangle,
   ArrowLeft,
+  ArrowUp,
+  Camera,
+  Check,
+  Loader2,
+  Package,
   Plus,
   ShoppingCart,
   Store,
+  Trash2,
   TrendingDown,
   TrendingUp,
+  X,
   Zap,
 } from 'lucide-react';
 import { format, parseISO, subMonths } from 'date-fns';
@@ -19,27 +27,140 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { Benefit, Transaction } from '../../types';
+import type {
+  Account,
+  Benefit,
+  Card,
+  CurrencyCode,
+  FxRates,
+  GroceryReceipt,
+  GroceryReceiptItem,
+  ParsedReceiptResponse,
+  Transaction,
+} from '../../types';
+import type { SaveGroceryReceiptPayload } from '../../lib/services';
 import { doesBenefitApplyToday, getSpanishDayName, normalizeText } from '../../lib/alerts';
-import { cn, formatGs } from '../../lib/format';
+import { cn, formatGs, formatMoney, normalizeCurrency, toPYG } from '../../lib/format';
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
 
 interface SupermarketTabProps {
   allTransactions: Transaction[];
+  groceryReceipts: GroceryReceipt[];
+  accounts: Account[];
+  cards: Card[];
   benefits: Benefit[];
+  fxRates: FxRates;
   onBack: () => void;
+  onScanReceipt: (imageBase64: string, mimeType: string) => Promise<ParsedReceiptResponse>;
+  onSaveGroceryReceipt: (payload: SaveGroceryReceiptPayload, file: File) => Promise<boolean>;
   onOpenBenefitModal: (benefit?: Benefit | null) => void;
   onOpenTransactionModal: (tx?: Transaction | null) => void;
+  onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
+}
+
+interface ResizedReceiptImage {
+  file: File;
+  base64: string;
+  mimeType: string;
+}
+
+interface DraftReceiptState {
+  merchant: string;
+  date: string;
+  total: number;
+  currency: CurrencyCode;
+  accountId: string;
+  items: GroceryReceiptItem[];
+  serverWarning: boolean;
+  file: File;
+}
+
+interface ProductSummary {
+  normalizedName: string;
+  displayName: string;
+  count: number;
+  lastPricePYG: number;
+  lastPriceOrig: number;
+  lastCurrency: CurrencyCode;
+  avgPricePYG: number;
+  lastDate: string;
+  lastMerchant: string;
+  increasePct: number;
+  isPriceUp: boolean;
+}
+
+async function resizeImageToMaxWidth(file: File, maxWidth = 1600): Promise<ResizedReceiptImage> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+      image.src = objectUrl;
+    });
+
+    const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+    const targetWidth = Math.max(1, Math.round(img.width * scale));
+    const targetHeight = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('No se pudo inicializar el procesador de imagen del navegador.');
+    }
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    const mimeType = 'image/jpeg';
+    const dataUrl = canvas.toDataURL(mimeType, 0.82);
+    const base64 = dataUrl.split(',')[1] || '';
+    if (!base64) {
+      throw new Error('Error al comprimir la imagen del ticket.');
+    }
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('No se pudo generar el archivo comprimido.'))),
+        mimeType,
+        0.82
+      );
+    });
+
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'ticket';
+    const resizedFile = new File([blob], `${baseName}.jpg`, { type: mimeType });
+
+    return {
+      file: resizedFile,
+      base64,
+      mimeType,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 const SupermarketTab: React.FC<SupermarketTabProps> = ({
   allTransactions,
+  groceryReceipts,
+  accounts,
+  cards,
   benefits,
+  fxRates,
   onBack,
+  onScanReceipt,
+  onSaveGroceryReceipt,
   onOpenBenefitModal,
   onOpenTransactionModal,
+  onNotify,
 }) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isScanningReceipt, setIsScanningReceipt] = useState(false);
+  const [isSavingReceipt, setIsSavingReceipt] = useState(false);
+  const [draftReceipt, setDraftReceipt] = useState<DraftReceiptState | null>(null);
+
   const now = new Date();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth();
@@ -62,15 +183,15 @@ const SupermarketTab: React.FC<SupermarketTabProps> = ({
         const d = parseISO(tx.date);
         const y = d.getFullYear();
         const m = d.getMonth();
-        const absAmount = Math.abs(tx.amount);
+        const pygAmount = toPYG(Math.abs(tx.amount), tx.currency, fxRates);
 
         if (y === currentYear && m === currentMonth) {
           currTxs.push(tx);
-          currSum += absAmount;
+          currSum += pygAmount;
           const merchantLabel = tx.merchant?.trim() || 'Sin comercio';
-          byMerchant[merchantLabel] = (byMerchant[merchantLabel] || 0) + absAmount;
+          byMerchant[merchantLabel] = (byMerchant[merchantLabel] || 0) + pygAmount;
         } else if (y === prevYear && m === prevMonth) {
-          prevSum += absAmount;
+          prevSum += pygAmount;
         }
       } catch {
         // Ignore malformed dates
@@ -78,11 +199,10 @@ const SupermarketTab: React.FC<SupermarketTabProps> = ({
     }
 
     const chartData = Object.entries(byMerchant)
-      .map(([merchant, total]) => ({ merchant, total }))
+      .map(([merchant, total]) => ({ merchant, total: Math.round(total) }))
       .sort((a, b) => b.total - a.total);
 
-    const pct =
-      prevSum > 0 ? Math.round(((currSum - prevSum) / prevSum) * 100) : null;
+    const pct = prevSum > 0 ? Math.round(((currSum - prevSum) / prevSum) * 100) : null;
 
     return {
       currentMonthTxs: currTxs,
@@ -91,7 +211,7 @@ const SupermarketTab: React.FC<SupermarketTabProps> = ({
       diffPct: pct,
       merchantChartData: chartData,
     };
-  }, [allTransactions, currentYear, currentMonth, prevYear, prevMonth]);
+  }, [allTransactions, currentYear, currentMonth, prevYear, prevMonth, fxRates]);
 
   const supermarketBenefits = useMemo(
     () =>
@@ -111,6 +231,240 @@ const SupermarketTab: React.FC<SupermarketTabProps> = ({
     [supermarketBenefits, now]
   );
 
+  // Top 20 most purchased products from grocery_receipts
+  const topProducts = useMemo<ProductSummary[]>(() => {
+    const sortedReceipts = [...groceryReceipts].sort((a, b) => a.date.localeCompare(b.date));
+    const map = new Map<
+      string,
+      {
+        displayName: string;
+        count: number;
+        sumPricePYG: number;
+        lastPricePYG: number;
+        lastPriceOrig: number;
+        lastCurrency: CurrencyCode;
+        lastDate: string;
+        lastMerchant: string;
+      }
+    >();
+
+    for (const receipt of sortedReceipts) {
+      const cur = normalizeCurrency(receipt.currency);
+      for (const item of receipt.items || []) {
+        const key = (item.normalizedName || item.name || '').trim().toLowerCase();
+        if (!key) continue;
+
+        const unitOrig =
+          Number.isFinite(item.unitPrice) && item.unitPrice > 0
+            ? item.unitPrice
+            : item.quantity > 0 && item.lineTotal > 0
+              ? item.lineTotal / item.quantity
+              : 0;
+        if (unitOrig <= 0) continue;
+
+        const unitPYG = toPYG(unitOrig, cur, fxRates);
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+          existing.sumPricePYG += unitPYG;
+          if (receipt.date >= existing.lastDate) {
+            existing.lastDate = receipt.date;
+            existing.lastPricePYG = unitPYG;
+            existing.lastPriceOrig = unitOrig;
+            existing.lastCurrency = cur;
+            existing.lastMerchant = receipt.merchant;
+            existing.displayName = item.name || existing.displayName;
+          }
+        } else {
+          map.set(key, {
+            displayName: item.name || key,
+            count: 1,
+            sumPricePYG: unitPYG,
+            lastPricePYG: unitPYG,
+            lastPriceOrig: unitOrig,
+            lastCurrency: cur,
+            lastDate: receipt.date,
+            lastMerchant: receipt.merchant,
+          });
+        }
+      }
+    }
+
+    return Array.from(map.entries())
+      .map(([normalizedName, entry]) => {
+        const avgPricePYG = entry.count > 0 ? entry.sumPricePYG / entry.count : 0;
+        const increasePct =
+          avgPricePYG > 0 ? Math.round(((entry.lastPricePYG - avgPricePYG) / avgPricePYG) * 100) : 0;
+        const isPriceUp = avgPricePYG > 0 && entry.lastPricePYG > avgPricePYG * 1.1;
+
+        return {
+          normalizedName,
+          displayName: entry.displayName,
+          count: entry.count,
+          lastPricePYG: Math.round(entry.lastPricePYG),
+          lastPriceOrig: entry.lastPriceOrig,
+          lastCurrency: entry.lastCurrency,
+          avgPricePYG: Math.round(avgPricePYG),
+          lastDate: entry.lastDate,
+          lastMerchant: entry.lastMerchant,
+          increasePct,
+          isPriceUp,
+        };
+      })
+      .sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        return b.lastDate.localeCompare(a.lastDate);
+      })
+      .slice(0, 20);
+  }, [groceryReceipts, fxRates]);
+
+  const handleReceiptFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selectedFile = e.target.files?.[0];
+    e.target.value = '';
+    if (!selectedFile) return;
+
+    if (!selectedFile.type.startsWith('image/')) {
+      onNotify('Selecciona una imagen válida del ticket.', 'error');
+      return;
+    }
+
+    setIsScanningReceipt(true);
+    try {
+      const resized = await resizeImageToMaxWidth(selectedFile, 1600);
+      const parsed = await onScanReceipt(resized.base64, resized.mimeType);
+
+      const defaultSourceId = accounts[0]?.id || cards[0]?.id || '';
+      setDraftReceipt({
+        merchant: parsed.merchant || 'Supermercado',
+        date: parsed.date || format(new Date(), 'yyyy-MM-dd'),
+        total: parsed.total || 0,
+        currency: normalizeCurrency(parsed.currency),
+        accountId: defaultSourceId,
+        items:
+          parsed.items.length > 0
+            ? parsed.items
+            : [
+                {
+                  name: '',
+                  normalizedName: '',
+                  quantity: 1,
+                  unitPrice: parsed.total || 0,
+                  lineTotal: parsed.total || 0,
+                },
+              ],
+        serverWarning: parsed.warning,
+        file: resized.file,
+      });
+
+      if (parsed.warning) {
+        onNotify(
+          'Ticket leído con diferencia mayor al 5% entre los ítems y el total. Revisa la tabla antes de guardar.',
+          'info'
+        );
+      } else {
+        onNotify(
+          `Ticket de ${parsed.merchant} leído (${parsed.items.length} ítems). Revisa y guarda.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo leer el ticket.';
+      onNotify(msg, 'error');
+    } finally {
+      setIsScanningReceipt(false);
+    }
+  };
+
+  const handleUpdateDraftItem = (
+    index: number,
+    field: keyof GroceryReceiptItem,
+    value: string | number
+  ) => {
+    setDraftReceipt((prev) => {
+      if (!prev) return prev;
+      const nextItems = prev.items.map((item, idx) => {
+        if (idx !== index) return item;
+        const updated = { ...item, [field]: value };
+        if (field === 'quantity' || field === 'unitPrice') {
+          const qty = Number(updated.quantity) || 0;
+          const unit = Number(updated.unitPrice) || 0;
+          updated.lineTotal = Math.round(qty * unit * 100) / 100;
+        }
+        return updated;
+      });
+      return { ...prev, items: nextItems };
+    });
+  };
+
+  const handleAddDraftRow = () => {
+    setDraftReceipt((prev) => {
+      if (!prev || prev.items.length >= 200) return prev;
+      return {
+        ...prev,
+        items: [
+          ...prev.items,
+          { name: '', normalizedName: '', quantity: 1, unitPrice: 0, lineTotal: 0 },
+        ],
+      };
+    });
+  };
+
+  const handleRemoveDraftRow = (index: number) => {
+    setDraftReceipt((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        items: prev.items.filter((_, idx) => idx !== index),
+      };
+    });
+  };
+
+  const handleSaveDraftReceipt = async () => {
+    if (!draftReceipt || isSavingReceipt) return;
+    if (!draftReceipt.accountId) {
+      onNotify('Selecciona una cuenta o tarjeta para registrar el gasto.', 'error');
+      return;
+    }
+
+    setIsSavingReceipt(true);
+    try {
+      const ok = await onSaveGroceryReceipt(
+        {
+          merchant: draftReceipt.merchant,
+          date: draftReceipt.date,
+          total: draftReceipt.total,
+          currency: draftReceipt.currency,
+          accountId: draftReceipt.accountId,
+          items: draftReceipt.items,
+        },
+        draftReceipt.file
+      );
+      if (ok) {
+        setDraftReceipt(null);
+      }
+    } finally {
+      setIsSavingReceipt(false);
+    }
+  };
+
+  const draftItemsSum = useMemo(
+    () =>
+      draftReceipt
+        ? Math.round(
+            draftReceipt.items.reduce((acc, item) => acc + (Number(item.lineTotal) || 0), 0) * 100
+          ) / 100
+        : 0,
+    [draftReceipt]
+  );
+
+  const draftHasMismatch = useMemo(() => {
+    if (!draftReceipt) return false;
+    if (draftReceipt.total > 0) {
+      return Math.abs(draftItemsSum - draftReceipt.total) / draftReceipt.total > 0.05;
+    }
+    return draftReceipt.serverWarning || draftItemsSum > 0;
+  }, [draftReceipt, draftItemsSum]);
+
   const diffGs = currentTotal - prevTotal;
 
   return (
@@ -121,7 +475,17 @@ const SupermarketTab: React.FC<SupermarketTabProps> = ({
       exit={{ opacity: 0, x: -20 }}
       className="space-y-6"
     >
-      {/* Back bar */}
+      {/* Hidden camera/file input for receipt scanning */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleReceiptFileChange}
+        className="hidden"
+      />
+
+      {/* Top action bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Button
           variant="ghost"
@@ -131,15 +495,302 @@ const SupermarketTab: React.FC<SupermarketTabProps> = ({
         >
           Volver al Dashboard
         </Button>
-        <Button
-          variant="primary"
-          icon={Plus}
-          onClick={() => onOpenTransactionModal(null)}
-          className="text-xs font-black uppercase tracking-widest py-2"
-        >
-          Registrar Compra
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="zap"
+            icon={isScanningReceipt ? Loader2 : Camera}
+            disabled={isScanningReceipt}
+            onClick={() => fileInputRef.current?.click()}
+            className="text-xs font-black uppercase tracking-widest py-2"
+          >
+            {isScanningReceipt ? 'Analizando ticket...' : 'Escanear ticket'}
+          </Button>
+          <Button
+            variant="primary"
+            icon={Plus}
+            onClick={() => onOpenTransactionModal(null)}
+            className="text-xs font-black uppercase tracking-widest py-2"
+          >
+            Registrar Compra
+          </Button>
+        </div>
       </div>
+
+      {/* Editable Scanned Receipt Preview */}
+      {draftReceipt && (
+        <CardWrapper
+          title="Revisar Ticket Escaneado"
+          subtitle="Edita comercio, ítems y precios antes de guardar"
+          className="border-indigo-500/30 bg-slate-900/80"
+        >
+          {draftHasMismatch && (
+            <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-xs text-amber-200">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle size={16} className="shrink-0 text-amber-400 mt-0.5" />
+                <div>
+                  <p className="font-black uppercase tracking-wider text-amber-300">
+                    Diferencia mayor al 5% entre ítems y total
+                  </p>
+                  <p className="text-amber-200/80 mt-0.5">
+                    Suma de líneas: {formatMoney(draftItemsSum, draftReceipt.currency)} · Total del
+                    ticket: {formatMoney(draftReceipt.total, draftReceipt.currency)}. Verifica los
+                    montos antes de confirmar.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftReceipt((prev) => (prev ? { ...prev, total: draftItemsSum } : prev))
+                }
+                className="shrink-0 text-[10px] font-black uppercase tracking-widest px-3 py-1.5 rounded-xl bg-amber-400/20 text-amber-200 hover:bg-amber-400/30 border border-amber-400/30 transition-colors"
+              >
+                Usar suma ({formatMoney(draftItemsSum, draftReceipt.currency)})
+              </button>
+            </div>
+          )}
+
+          {/* Receipt Header Fields */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-5">
+            <div>
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+                Comercio
+              </label>
+              <input
+                type="text"
+                value={draftReceipt.merchant}
+                onChange={(e) =>
+                  setDraftReceipt((prev) => (prev ? { ...prev, merchant: e.target.value } : prev))
+                }
+                placeholder="Ej: Superseis"
+                className="w-full bg-slate-950/70 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+                Fecha
+              </label>
+              <input
+                type="date"
+                value={draftReceipt.date}
+                onChange={(e) =>
+                  setDraftReceipt((prev) => (prev ? { ...prev, date: e.target.value } : prev))
+                }
+                className="w-full bg-slate-950/70 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+                Total
+              </label>
+              <input
+                type="number"
+                step="any"
+                value={draftReceipt.total}
+                onChange={(e) =>
+                  setDraftReceipt((prev) =>
+                    prev ? { ...prev, total: Number(e.target.value) || 0 } : prev
+                  )
+                }
+                className="w-full bg-slate-950/70 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+                Moneda
+              </label>
+              <select
+                value={draftReceipt.currency}
+                onChange={(e) =>
+                  setDraftReceipt((prev) =>
+                    prev ? { ...prev, currency: normalizeCurrency(e.target.value) } : prev
+                  )
+                }
+                className="w-full bg-slate-950/70 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
+              >
+                <option value="PYG" className="bg-slate-900">
+                  PYG (Gs)
+                </option>
+                <option value="USD" className="bg-slate-900">
+                  USD (US$)
+                </option>
+                <option value="BRL" className="bg-slate-900">
+                  BRL (R$)
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+                Cuenta / Tarjeta
+              </label>
+              <select
+                value={draftReceipt.accountId}
+                onChange={(e) =>
+                  setDraftReceipt((prev) => (prev ? { ...prev, accountId: e.target.value } : prev))
+                }
+                className="w-full bg-slate-950/70 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-indigo-500/60"
+              >
+                {accounts.length === 0 && cards.length === 0 && (
+                  <option value="" className="bg-slate-900">
+                    Sin cuentas/tarjetas
+                  </option>
+                )}
+                {accounts.length > 0 && (
+                  <optgroup label="Cuentas" className="bg-slate-900">
+                    {accounts.map((acc) => (
+                      <option key={acc.id} value={acc.id} className="bg-slate-900 text-white">
+                        {acc.name} ({formatMoney(acc.balance, acc.currency)})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {cards.length > 0 && (
+                  <optgroup label="Tarjetas" className="bg-slate-900">
+                    {cards.map((card) => (
+                      <option key={card.id} value={card.id} className="bg-slate-900 text-white">
+                        Tarjeta: {card.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+          </div>
+
+          {/* Editable Items Table */}
+          <div className="overflow-x-auto rounded-2xl border border-white/5 bg-slate-950/40">
+            <table className="w-full text-left border-collapse min-w-[640px]">
+              <thead>
+                <tr className="border-b border-white/5 text-[10px] font-black text-slate-500 uppercase tracking-widest">
+                  <th className="py-2.5 px-3">Producto (ticket)</th>
+                  <th className="py-2.5 px-3">Nombre normalizado</th>
+                  <th className="py-2.5 px-2 w-20 text-right">Cant.</th>
+                  <th className="py-2.5 px-2 w-28 text-right">P. Unit.</th>
+                  <th className="py-2.5 px-2 w-28 text-right">Subtotal</th>
+                  <th className="py-2.5 px-2 w-10" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {draftReceipt.items.map((item, idx) => (
+                  <tr key={idx} className="hover:bg-white/[0.02]">
+                    <td className="p-2">
+                      <input
+                        type="text"
+                        value={item.name}
+                        onChange={(e) => handleUpdateDraftItem(idx, 'name', e.target.value)}
+                        placeholder="Descripción"
+                        className="w-full bg-slate-900/70 border border-white/5 rounded-lg px-2.5 py-1.5 text-xs text-white font-semibold focus:outline-none focus:border-indigo-500/60"
+                      />
+                    </td>
+                    <td className="p-2">
+                      <input
+                        type="text"
+                        value={item.normalizedName}
+                        onChange={(e) =>
+                          handleUpdateDraftItem(idx, 'normalizedName', e.target.value)
+                        }
+                        placeholder="ej: leche entera"
+                        className="w-full bg-slate-900/70 border border-white/5 rounded-lg px-2.5 py-1.5 text-xs text-slate-300 focus:outline-none focus:border-indigo-500/60"
+                      />
+                    </td>
+                    <td className="p-2">
+                      <input
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={item.quantity}
+                        onChange={(e) =>
+                          handleUpdateDraftItem(idx, 'quantity', Number(e.target.value) || 0)
+                        }
+                        className="w-full text-right bg-slate-900/70 border border-white/5 rounded-lg px-2 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-indigo-500/60"
+                      />
+                    </td>
+                    <td className="p-2">
+                      <input
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={item.unitPrice}
+                        onChange={(e) =>
+                          handleUpdateDraftItem(idx, 'unitPrice', Number(e.target.value) || 0)
+                        }
+                        className="w-full text-right bg-slate-900/70 border border-white/5 rounded-lg px-2 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-indigo-500/60"
+                      />
+                    </td>
+                    <td className="p-2">
+                      <input
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={item.lineTotal}
+                        onChange={(e) =>
+                          handleUpdateDraftItem(idx, 'lineTotal', Number(e.target.value) || 0)
+                        }
+                        className="w-full text-right bg-slate-900/70 border border-white/5 rounded-lg px-2 py-1.5 text-xs text-emerald-300 font-mono font-bold focus:outline-none focus:border-indigo-500/60"
+                      />
+                    </td>
+                    <td className="p-2 text-center">
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveDraftRow(idx)}
+                        aria-label="Eliminar ítem"
+                        className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="ghost"
+                icon={Plus}
+                onClick={handleAddDraftRow}
+                disabled={draftReceipt.items.length >= 200}
+                className="text-[10px] font-black uppercase tracking-widest py-1.5 border border-white/5"
+              >
+                Agregar ítem
+              </Button>
+              <span className="text-[11px] font-bold text-slate-400">
+                Suma ítems:{' '}
+                <span className="text-white font-black">
+                  {formatMoney(draftItemsSum, draftReceipt.currency)}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                icon={X}
+                disabled={isSavingReceipt}
+                onClick={() => setDraftReceipt(null)}
+                className="text-xs font-black uppercase tracking-widest border border-white/5"
+              >
+                Cancelar
+              </Button>
+              <Button
+                variant="success"
+                icon={isSavingReceipt ? Loader2 : Check}
+                disabled={isSavingReceipt || !draftReceipt.accountId}
+                onClick={handleSaveDraftReceipt}
+                className="text-xs font-black uppercase tracking-widest"
+              >
+                {isSavingReceipt ? 'Guardando...' : 'Guardar ticket y gasto'}
+              </Button>
+            </div>
+          </div>
+        </CardWrapper>
+      )}
 
       {/* Today's supermarket benefit banner */}
       {todayBenefits.length > 0 ? (
@@ -315,9 +966,101 @@ const SupermarketTab: React.FC<SupermarketTabProps> = ({
               Aún no hay gastos en Supermercado registrados este mes.
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Al cargar una compra, indica el comercio (ej: Superseis, Stock, Biggie) para comparar
-              aquí.
+              Al cargar una compra o escanear un ticket, indica el comercio (ej: Superseis, Stock,
+              Biggie) para comparar aquí.
             </p>
+          </div>
+        )}
+      </CardWrapper>
+
+      {/* Mis productos (Top 20 from grocery_receipts) */}
+      <CardWrapper
+        title="Mis productos"
+        subtitle="Top 20 más comprados en tus tickets escaneados"
+      >
+        {topProducts.length > 0 ? (
+          <div className="divide-y divide-white/5">
+            {topProducts.map((product) => (
+              <div
+                key={product.normalizedName}
+                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-2 rounded-xl hover:bg-white/[0.02] transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-black text-white uppercase tracking-tight truncate">
+                      {product.normalizedName}
+                    </p>
+                    <span className="text-[9px] font-black text-indigo-300 bg-indigo-500/15 border border-indigo-500/20 px-2 py-0.5 rounded-full uppercase">
+                      {product.count} {product.count === 1 ? 'compra' : 'compras'}
+                    </span>
+                    {product.isPriceUp && (
+                      <span
+                        title={`Subió ${product.increasePct}% respecto al promedio`}
+                        className="inline-flex items-center gap-0.5 text-[9px] font-black text-rose-400 bg-rose-500/15 border border-rose-500/25 px-2 py-0.5 rounded-full uppercase"
+                      >
+                        <ArrowUp size={11} className="text-rose-400" />+{product.increasePct}%
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mt-0.5 truncate">
+                    Último: {product.lastMerchant} · {product.lastDate}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between sm:justify-end gap-6 shrink-0">
+                  <div className="text-right">
+                    <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">
+                      Promedio
+                    </p>
+                    <p className="text-xs font-bold text-slate-300">
+                      {formatGs(product.avgPricePYG)}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">
+                      Último precio
+                    </p>
+                    <div className="flex items-center justify-end gap-1">
+                      {product.isPriceUp && (
+                        <ArrowUp size={13} className="text-rose-400 shrink-0" />
+                      )}
+                      <p
+                        className={cn(
+                          'text-sm font-black',
+                          product.isPriceUp ? 'text-rose-400' : 'text-white'
+                        )}
+                      >
+                        {formatGs(product.lastPricePYG)}
+                      </p>
+                    </div>
+                    {product.lastCurrency !== 'PYG' && (
+                      <p className="text-[10px] font-bold text-slate-400">
+                        ({formatMoney(product.lastPriceOrig, product.lastCurrency)})
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-center py-10">
+            <Package size={30} className="mx-auto mb-3 text-slate-600" />
+            <p className="text-sm font-bold text-slate-400">
+              Todavía no tienes productos registrados desde tickets.
+            </p>
+            <p className="text-xs text-slate-500 mt-1 mb-4">
+              Usa "Escanear ticket" para guardar tus compras con detalle y rastrear subas de precios.
+            </p>
+            <Button
+              variant="secondary"
+              icon={Camera}
+              disabled={isScanningReceipt}
+              onClick={() => fileInputRef.current?.click()}
+              className="mx-auto text-xs font-bold"
+            >
+              Escanear primer ticket
+            </Button>
           </div>
         )}
       </CardWrapper>
@@ -406,32 +1149,41 @@ const SupermarketTab: React.FC<SupermarketTabProps> = ({
       {currentMonthTxs.length > 0 && (
         <CardWrapper title="Compras de Supermercado del Mes">
           <div className="divide-y divide-white/5">
-            {currentMonthTxs.map((tx) => (
-              <div
-                key={tx.id}
-                onClick={() => onOpenTransactionModal(tx)}
-                className="py-3 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.02] px-2 rounded-xl transition-colors"
-              >
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-white truncate uppercase tracking-tight">
-                    {tx.description}
-                  </p>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase">
-                      {format(parseISO(tx.date), 'dd/MM/yyyy')}
-                    </span>
-                    {tx.merchant && (
-                      <span className="text-[9px] font-black text-indigo-300 bg-indigo-500/15 border border-indigo-500/20 px-1.5 py-0.5 rounded uppercase">
-                        {tx.merchant}
+            {currentMonthTxs.map((tx) => {
+              const cur = normalizeCurrency(tx.currency);
+              const pygVal = toPYG(Math.abs(tx.amount), cur, fxRates);
+              return (
+                <div
+                  key={tx.id}
+                  onClick={() => onOpenTransactionModal(tx)}
+                  className="py-3 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.02] px-2 rounded-xl transition-colors"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate uppercase tracking-tight">
+                      {tx.description}
+                    </p>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <span className="text-[10px] font-bold text-slate-500 uppercase">
+                        {format(parseISO(tx.date), 'dd/MM/yyyy')}
                       </span>
+                      {tx.merchant && (
+                        <span className="text-[9px] font-black text-indigo-300 bg-indigo-500/15 border border-indigo-500/20 px-1.5 py-0.5 rounded uppercase">
+                          {tx.merchant}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="text-sm font-black text-white">- {formatGs(pygVal)}</span>
+                    {cur !== 'PYG' && (
+                      <p className="text-[10px] font-bold text-slate-400">
+                        ({formatMoney(Math.abs(tx.amount), cur)})
+                      </p>
                     )}
                   </div>
                 </div>
-                <span className="text-sm font-black text-white shrink-0">
-                  - {formatGs(Math.abs(tx.amount))}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </CardWrapper>
       )}

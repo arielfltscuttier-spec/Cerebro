@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Camera, Check } from 'lucide-react';
-import type { Account, Card, Transaction, WarrantyInfo } from '../../types';
+import type { Account, Card, CurrencyCode, Transaction, WarrantyInfo } from '../../types';
 import type { TransactionPayload } from '../../lib/services';
 import { CATEGORIES } from '../../lib/categories';
-import { parseStrictAmount } from '../../lib/format';
+import { normalizeCurrency, parseStrictAmount } from '../../lib/format';
 import { Button } from '../ui/Button';
 import { Modal } from './Modal';
 
@@ -36,6 +36,15 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [hasWarranty, setHasWarranty] = useState(false);
   const [selectedReceiptName, setSelectedReceiptName] = useState<string | null>(null);
+  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>('PYG');
+
+  const resolveCurrencyForSource = (sourceId: string): CurrencyCode => {
+    const acc = accounts.find((a) => a.id === sourceId);
+    if (acc) return normalizeCurrency(acc.currency);
+    const card = cards.find((c) => c.id === sourceId);
+    if (card) return normalizeCurrency(card.currency);
+    return 'PYG';
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -43,8 +52,14 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setIsSaving(false);
       setHasWarranty(Boolean(editingItem?.warranty));
       setSelectedReceiptName(null);
+      if (editingItem) {
+        setSelectedCurrency(normalizeCurrency(editingItem.currency));
+      } else {
+        const defaultSourceId = accounts[0]?.id ?? cards[0]?.id ?? '';
+        setSelectedCurrency(resolveCurrencyForSource(defaultSourceId));
+      }
     }
-  }, [isOpen, editingItem]);
+  }, [isOpen, editingItem, accounts, cards]);
 
   const legacyCategory =
     editingItem?.category && !(CATEGORIES as readonly string[]).includes(editingItem.category)
@@ -63,6 +78,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     const description = String(formData.get('description') || '').trim();
     const category = String(formData.get('category') || '').trim();
     const merchant = String(formData.get('merchant') || '').trim().slice(0, 100) || undefined;
+    const currency = normalizeCurrency(String(formData.get('currency') || selectedCurrency));
     const accountId = String(formData.get('accountId') || '').trim();
 
     if (!description || !category) {
@@ -117,6 +133,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           description,
           category,
           merchant,
+          currency,
           type,
           accountId,
           tags,
@@ -159,18 +176,32 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             className="w-full bg-slate-50 text-slate-900 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-bold text-slate-400 uppercase mb-1">
-              Monto (Gs)
+              Monto
             </label>
             <input
               type="number"
+              step="any"
               name="amount"
               defaultValue={editingItem ? Math.abs(editingItem.amount) : ''}
               required
               className="w-full bg-slate-50 text-slate-900 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-400 uppercase mb-1">Moneda</label>
+            <select
+              name="currency"
+              value={selectedCurrency}
+              onChange={(e) => setSelectedCurrency(normalizeCurrency(e.target.value))}
+              className="w-full bg-slate-50 text-slate-900 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="PYG">PYG (Gs)</option>
+              <option value="USD">USD (US$)</option>
+              <option value="BRL">BRL (R$)</option>
+            </select>
           </div>
           <div>
             <label className="block text-xs font-bold text-slate-400 uppercase mb-1">Tipo</label>
@@ -192,13 +223,18 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             <select
               name="accountId"
               defaultValue={editingItem?.accountId ?? accounts[0]?.id ?? cards[0]?.id ?? ''}
+              onChange={(e) => {
+                if (!editingItem) {
+                  setSelectedCurrency(resolveCurrencyForSource(e.target.value));
+                }
+              }}
               className="w-full bg-slate-50 text-slate-900 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
               {accounts.length > 0 && (
                 <optgroup label="Cuentas">
                   {accounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.name}
+                      {acc.name} ({normalizeCurrency(acc.currency)})
                     </option>
                   ))}
                 </optgroup>
@@ -207,7 +243,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 <optgroup label="Tarjetas">
                   {cards.map((card) => (
                     <option key={card.id} value={card.id}>
-                      Tarjeta: {card.name}
+                      Tarjeta: {card.name} ({normalizeCurrency(card.currency)})
                     </option>
                   ))}
                 </optgroup>
