@@ -74,6 +74,28 @@ export interface PendingTransaction {
   source?: 'webhook' | 'email' | 'Manual';
   detectedAccountId?: string;
   detectedCardId?: string;
+  needsAmount?: boolean;
+  inboundMessageId?: string;
+}
+
+export type InboundMessageSource = 'sms' | 'notification' | 'email' | 'manual';
+
+export type InboundMessageStatus =
+  | 'processed'
+  | 'needs_amount'
+  | 'not_understood'
+  | 'ignored'
+  | 'duplicate';
+
+export interface InboundMessage {
+  id: string;
+  source: InboundMessageSource;
+  sender?: string;
+  text: string;
+  receivedAt: string; // ISO
+  status: InboundMessageStatus;
+  pendingId?: string;
+  ownerId: string;
 }
 
 export interface Card {
@@ -304,4 +326,5 @@ export type DeletableCollection =
   | 'benefits'
   | 'recurring_payments'
   | 'budgets'
-  | 'grocery_receipts';
+  | 'grocery_receipts'
+  | 'inbound_messages';

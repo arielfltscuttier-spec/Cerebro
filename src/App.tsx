@@ -9,6 +9,7 @@ import {
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -25,6 +26,7 @@ import {
   ChevronRight,
   HandCoins,
   LayoutDashboard,
+  Loader2,
   LogOut,
   MessageCircle,
   PiggyBank,
@@ -62,6 +64,7 @@ import {
   createManualPendingTransaction,
   createUserProfile,
   deleteRecord,
+  discardInboundMessage,
   ensureCurrentMonthNetWorthSnapshot,
   fetchOlderTransactionsPage,
   handleFirestoreError,
@@ -114,6 +117,7 @@ import type {
   FinanceChatMessage,
   FxRates,
   GroceryReceipt,
+  InboundMessage,
   ModalState,
   NetWorthSnapshot,
   ParsedReceiptResponse,
@@ -130,31 +134,76 @@ import { Button } from './components/ui/Button';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { ConfirmModal } from './components/ui/ConfirmModal';
 import { DashboardTab } from './components/tabs/DashboardTab';
-import { RadarTab } from './components/tabs/RadarTab';
-import { EnvelopesTab } from './components/tabs/EnvelopesTab';
-import { HistoryTab } from './components/tabs/HistoryTab';
-import { ControlTab } from './components/tabs/ControlTab';
-import { DebtsTab } from './components/tabs/DebtsTab';
-import { SettingsTab } from './components/tabs/SettingsTab';
 import { AccountModal } from './components/modals/AccountModal';
 import { AssetModal } from './components/modals/AssetModal';
 import { CardModal } from './components/modals/CardModal';
 import { EnvelopeModal } from './components/modals/EnvelopeModal';
-import { SavingsGoalModal } from './components/modals/SavingsGoalModal';
-import { DebtModal } from './components/modals/DebtModal';
-import { DocumentModal } from './components/modals/DocumentModal';
-import { DocumentPhotoViewerModal } from './components/modals/DocumentPhotoViewerModal';
-import { BarcodeFullscreenModal } from './components/modals/BarcodeFullscreenModal';
 import { BudgetModal } from './components/modals/BudgetModal';
-import { TransactionModal } from './components/modals/TransactionModal';
 import { BenefitModal } from './components/modals/BenefitModal';
 import { RecurringPaymentModal } from './components/modals/RecurringPaymentModal';
 import { ReceiptViewerModal } from './components/modals/ReceiptViewerModal';
 
+const RadarTab = lazy(() =>
+  import('./components/tabs/RadarTab').then((m) => ({ default: m.RadarTab }))
+);
+const EnvelopesTab = lazy(() =>
+  import('./components/tabs/EnvelopesTab').then((m) => ({ default: m.EnvelopesTab }))
+);
+const HistoryTab = lazy(() =>
+  import('./components/tabs/HistoryTab').then((m) => ({ default: m.HistoryTab }))
+);
+const ControlTab = lazy(() =>
+  import('./components/tabs/ControlTab').then((m) => ({ default: m.ControlTab }))
+);
+const DebtsTab = lazy(() =>
+  import('./components/tabs/DebtsTab').then((m) => ({ default: m.DebtsTab }))
+);
+const SettingsTab = lazy(() =>
+  import('./components/tabs/SettingsTab').then((m) => ({ default: m.SettingsTab }))
+);
 const StrategyTab = lazy(() => import('./components/tabs/StrategyTab'));
 const SupermarketTab = lazy(() => import('./components/tabs/SupermarketTab'));
 const AskTab = lazy(() => import('./components/tabs/AskTab'));
 const WalletTab = lazy(() => import('./components/tabs/WalletTab'));
+
+const SavingsGoalModal = lazy(() =>
+  import('./components/modals/SavingsGoalModal').then((m) => ({ default: m.SavingsGoalModal }))
+);
+const DebtModal = lazy(() =>
+  import('./components/modals/DebtModal').then((m) => ({ default: m.DebtModal }))
+);
+const TransactionModal = lazy(() =>
+  import('./components/modals/TransactionModal').then((m) => ({ default: m.TransactionModal }))
+);
+const DocumentModal = lazy(() =>
+  import('./components/modals/DocumentModal').then((m) => ({ default: m.DocumentModal }))
+);
+const DocumentPhotoViewerModal = lazy(() =>
+  import('./components/modals/DocumentPhotoViewerModal').then((m) => ({
+    default: m.DocumentPhotoViewerModal,
+  }))
+);
+const BarcodeFullscreenModal = lazy(() =>
+  import('./components/modals/BarcodeFullscreenModal').then((m) => ({
+    default: m.BarcodeFullscreenModal,
+  }))
+);
+
+const TabLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Cargando...' }) => (
+  <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-500">
+    <Loader2 size={22} className="animate-spin text-indigo-400" />
+    <span className="text-xs font-black uppercase tracking-widest">{label}</span>
+  </div>
+);
+
+const ModalLoadingFallback: React.FC = () => (
+  <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 backdrop-blur-sm">
+    <div className="flex items-center gap-2.5 rounded-2xl bg-slate-900/90 border border-white/10 px-5 py-3 text-xs font-black uppercase tracking-widest text-slate-300 shadow-2xl">
+      <Loader2 size={16} className="animate-spin text-indigo-400" />
+      <span>Cargando...</span>
+    </div>
+  </div>
+);
 
 function formatAuthError(error: unknown): string {
   const errObj = error as { code?: string; message?: string } | null;
@@ -200,6 +249,7 @@ export default function App() {
   const [hasMoreOlderTransactions, setHasMoreOlderTransactions] = useState(true);
   const [isLoadingMoreTransactions, setIsLoadingMoreTransactions] = useState(false);
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
+  const [inboundMessages, setInboundMessages] = useState<InboundMessage[]>([]);
   const [benefits, setBenefits] = useState<Benefit[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [recurringPayments, setRecurringPayments] = useState<RecurringPayment[]>([]);
@@ -234,6 +284,9 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [modalState, setModalState] = useState<ModalState>(null);
+  const [mountedLazyModals, setMountedLazyModals] = useState<
+    Partial<Record<'savings_goal' | 'debt' | 'transaction' | 'document', boolean>>
+  >({});
   const [recurringPrefill, setRecurringPrefill] = useState<Partial<RecurringPaymentPayload> | null>(
     null
   );
@@ -241,6 +294,18 @@ export default function App() {
   const [viewingReceipt, setViewingReceipt] = useState<string | null>(null);
   const [viewingDocumentPhotos, setViewingDocumentPhotos] = useState<WalletDocument | null>(null);
   const [fullscreenBarcodeDoc, setFullscreenBarcodeDoc] = useState<WalletDocument | null>(null);
+
+  useEffect(() => {
+    const type = modalState?.type;
+    if (
+      type === 'savings_goal' ||
+      type === 'debt' ||
+      type === 'transaction' ||
+      type === 'document'
+    ) {
+      setMountedLazyModals((prev) => (prev[type] ? prev : { ...prev, [type]: true }));
+    }
+  }, [modalState?.type]);
 
   // AI States
   const [aiStrategy, setAiStrategy] = useState<string | null>(null);
@@ -436,6 +501,7 @@ export default function App() {
         setHasMoreOlderTransactions(true);
         setIsLoadingMoreTransactions(false);
         setPendingTransactions([]);
+        setInboundMessages([]);
         setBenefits([]);
         setBudgets([]);
         setRecurringPayments([]);
@@ -554,6 +620,12 @@ export default function App() {
       where('ownerId', '==', user.uid)
     );
     const qDocuments = query(collection(db, 'documents'), where('ownerId', '==', user.uid));
+    const qInboundMessages = query(
+      collection(db, 'inbound_messages'),
+      where('ownerId', '==', user.uid),
+      orderBy('receivedAt', 'desc'),
+      limit(50)
+    );
     const userDocRef = doc(db, 'users', user.uid);
 
     const unsubProfile = onSnapshot(
@@ -713,6 +785,14 @@ export default function App() {
       }
     );
 
+    const unsubInboundMessages = onSnapshot(
+      qInboundMessages,
+      (snap) => {
+        setInboundMessages(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as InboundMessage));
+      },
+      (err) => handleFirestoreError(err, 'list', 'inbound_messages', user, setAppError)
+    );
+
     return () => {
       unsubProfile();
       unsubAccounts();
@@ -729,6 +809,7 @@ export default function App() {
       unsubRecurring();
       unsubGroceryReceipts();
       unsubDocuments();
+      unsubInboundMessages();
     };
   }, [user, transactionsWindowStart]);
 
@@ -1366,39 +1447,71 @@ export default function App() {
     }
   };
 
-  const handleManualScan = async () => {
-    if (!manualScanText.trim() || !user || !auth.currentUser) return;
-    setIsScanningManual(true);
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      const response = await fetch('/api/ai/parse', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ text: manualScanText }),
-      });
+  const parseTextWithAi = async (
+    text: string,
+    inboundMessageId?: string
+  ): Promise<{
+    ignored: boolean;
+    data?: {
+      amount: number;
+      needsAmount: boolean;
+      detectedAccount: string;
+      detectedCategory: string;
+      merchant?: string;
+      detectedAccountId?: string;
+      detectedCardId?: string;
+    };
+  }> => {
+    if (!auth.currentUser) {
+      throw new Error('Sesión no disponible.');
+    }
+    const idToken = await auth.currentUser.getIdToken();
+    const response = await fetch('/api/ai/parse', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        text,
+        ...(inboundMessageId ? { inboundMessageId } : {}),
+      }),
+    });
 
-      if (!response.ok) {
-        const errorData = (await response.json()) as { error?: string };
-        throw new Error(errorData.error || 'Error al procesar el texto');
-      }
+    if (!response.ok) {
+      const errorData = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errorData.error || 'Error al procesar el texto');
+    }
 
-      const parsed = (await response.json()) as {
-        amount: number;
-        detectedAccount: string;
-        detectedCategory: string;
-        merchant?: string;
-        detectedAccountId?: string;
-        detectedCardId?: string;
-      };
+    const parsed = (await response.json()) as {
+      isFinancial?: boolean;
+      status?: string;
+      amount?: number | null;
+      needsAmount?: boolean;
+      detectedAccount?: string;
+      detectedCategory?: string;
+      merchant?: string;
+      detectedAccountId?: string;
+      detectedCardId?: string;
+    };
 
-      await createManualPendingTransaction(user.uid, {
-        amount: parsed.amount,
-        rawText: manualScanText,
-        detectedAccount: parsed.detectedAccount,
-        detectedCategory: parsed.detectedCategory,
+    if (parsed.isFinancial === false || parsed.status === 'ignored') {
+      return { ignored: true };
+    }
+
+    const needsAmount =
+      Boolean(parsed.needsAmount) ||
+      parsed.amount === null ||
+      parsed.amount === undefined ||
+      parsed.amount === 0;
+
+    return {
+      ignored: false,
+      data: {
+        amount: needsAmount ? 0 : Number(parsed.amount),
+        needsAmount,
+        detectedAccount: parsed.detectedAccount || 'Otro',
+        detectedCategory: parsed.detectedCategory || 'Varios',
         merchant:
           typeof parsed.merchant === 'string' && parsed.merchant.trim()
             ? parsed.merchant.trim()
@@ -1411,16 +1524,113 @@ export default function App() {
           typeof parsed.detectedCardId === 'string' && parsed.detectedCardId
             ? parsed.detectedCardId
             : undefined,
+      },
+    };
+  };
+
+  const handleManualScan = async () => {
+    if (!manualScanText.trim() || !user || !auth.currentUser) return;
+    setIsScanningManual(true);
+    try {
+      const result = await parseTextWithAi(manualScanText);
+
+      if (result.ignored || !result.data) {
+        setManualScanText('');
+        showToast('La IA detectó que este texto no corresponde a un movimiento financiero.', 'info');
+        return;
+      }
+
+      const parsed = result.data;
+      await createManualPendingTransaction(user.uid, {
+        amount: parsed.amount,
+        needsAmount: parsed.needsAmount || undefined,
+        rawText: manualScanText,
+        detectedAccount: parsed.detectedAccount,
+        detectedCategory: parsed.detectedCategory,
+        merchant: parsed.merchant,
+        detectedAccountId: parsed.detectedAccountId,
+        detectedCardId: parsed.detectedCardId,
       });
 
       setManualScanText('');
-      showToast('Escaneo completado. Revisa la lista de pendientes.', 'success');
+      showToast(
+        parsed.needsAmount
+          ? 'Movimiento detectado sin monto. Completa el monto en la lista de pendientes.'
+          : 'Escaneo completado. Revisa la lista de pendientes.',
+        'success'
+      );
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Error desconocido';
       console.error('Manual Scan failed:', msg);
       showToast(`Error al escanear: ${msg}`, 'error');
     } finally {
       setIsScanningManual(false);
+    }
+  };
+
+  const handleRetryInboundMessage = async (msg: InboundMessage) => {
+    if (!user || !auth.currentUser) return;
+    setAppError(null);
+    try {
+      const result = await parseTextWithAi(msg.text, msg.id);
+      if (result.ignored || !result.data) {
+        showToast('La IA determinó que este mensaje no es financiero (ignorado).', 'info');
+        return;
+      }
+
+      const parsed = result.data;
+      await createManualPendingTransaction(user.uid, {
+        amount: parsed.amount,
+        needsAmount: parsed.needsAmount || undefined,
+        rawText: msg.text,
+        detectedAccount: parsed.detectedAccount,
+        detectedCategory: parsed.detectedCategory,
+        merchant: parsed.merchant,
+        detectedAccountId: parsed.detectedAccountId,
+        detectedCardId: parsed.detectedCardId,
+        inboundMessageId: msg.id,
+      });
+
+      showToast(
+        parsed.needsAmount
+          ? 'Movimiento recuperado sin monto. Completa el monto en pendientes.'
+          : 'Movimiento detectado por IA y agregado a pendientes.',
+        'success'
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'No se pudo analizar el mensaje.';
+      showToast(`Reintento IA: ${message}`, 'error');
+    }
+  };
+
+  const handleDiscardInboundMessage = async (id: string) => {
+    if (!user) return;
+    setAppError(null);
+    try {
+      await discardInboundMessage(id);
+      showToast('Mensaje descartado.', 'info');
+    } catch (err) {
+      handleFirestoreError(err, 'update', `inbound_messages/${id}`, user, (msg) => {
+        setAppError(msg);
+        showToast(msg, 'error');
+      });
+    }
+  };
+
+  const handleCreateTransactionFromMessage = async (
+    payload: TransactionPayload
+  ): Promise<string | null> => {
+    if (!user) return 'Sesión no disponible.';
+    try {
+      await saveTransaction(user.uid, payload, null, accounts, cards, fxRates);
+      showToast('Movimiento creado y saldo actualizado.', 'success');
+      return null;
+    } catch (err) {
+      let msg = 'No se pudo guardar el movimiento.';
+      handleFirestoreError(err, 'write', 'transactions', user, (m) => {
+        msg = m;
+      });
+      return msg;
     }
   };
 
@@ -2151,13 +2361,7 @@ export default function App() {
           )}
 
           {activeTab === 'supermarket' && (
-            <Suspense
-              fallback={
-                <div className="py-20 text-center text-xs font-black uppercase tracking-widest text-slate-500">
-                  Cargando Supermercado...
-                </div>
-              }
-            >
+            <Suspense fallback={<TabLoadingFallback label="Cargando Supermercado..." />}>
               <SupermarketTab
                 allTransactions={allTransactions}
                 groceryReceipts={groceryReceipts}
@@ -2180,70 +2384,74 @@ export default function App() {
           )}
 
           {activeTab === 'radar' && (
-            <RadarTab
-              pendingTransactions={pendingTransactions}
-              accounts={accounts}
-              cards={cards}
-              benefits={benefits}
-              manualScanText={manualScanText}
-              isScanningManual={isScanningManual}
-              onManualScanTextChange={setManualScanText}
-              onManualScan={handleManualScan}
-              onConfirmPending={handleConfirmPending}
-              onRejectPending={handleRejectPending}
-              onOpenBenefitModal={(benefit) =>
-                setModalState({ type: 'benefit', item: benefit ?? null })
-              }
-              onNotify={showToast}
-            />
+            <Suspense fallback={<TabLoadingFallback label="Cargando Radar..." />}>
+              <RadarTab
+                pendingTransactions={pendingTransactions}
+                inboundMessages={inboundMessages}
+                accounts={accounts}
+                cards={cards}
+                benefits={benefits}
+                manualScanText={manualScanText}
+                isScanningManual={isScanningManual}
+                onManualScanTextChange={setManualScanText}
+                onManualScan={handleManualScan}
+                onConfirmPending={handleConfirmPending}
+                onRejectPending={handleRejectPending}
+                onRetryInboundMessage={handleRetryInboundMessage}
+                onDiscardInboundMessage={handleDiscardInboundMessage}
+                onCreateTransactionFromMessage={handleCreateTransactionFromMessage}
+                onOpenBenefitModal={(benefit) =>
+                  setModalState({ type: 'benefit', item: benefit ?? null })
+                }
+                onNotify={showToast}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'envelopes' && (
-            <EnvelopesTab
-              envelopes={envelopes}
-              budgets={budgets}
-              savingsGoals={savingsGoals}
-              accounts={accounts}
-              allTransactions={allTransactions}
-              fxRates={fxRates}
-              onOpenEnvelopeModal={(env) =>
-                setModalState({ type: 'envelope', item: env ?? null })
-              }
-              onOpenBudgetModal={(budget) =>
-                setModalState({ type: 'budget', item: budget ?? null })
-              }
-              onOpenSavingsGoalModal={(goal) =>
-                setModalState({ type: 'savings_goal', item: goal ?? null })
-              }
-              onContributeSavingsGoal={handleContributeSavingsGoal}
-              onNotify={showToast}
-            />
+            <Suspense fallback={<TabLoadingFallback label="Cargando Sobres..." />}>
+              <EnvelopesTab
+                envelopes={envelopes}
+                budgets={budgets}
+                savingsGoals={savingsGoals}
+                accounts={accounts}
+                allTransactions={allTransactions}
+                fxRates={fxRates}
+                onOpenEnvelopeModal={(env) =>
+                  setModalState({ type: 'envelope', item: env ?? null })
+                }
+                onOpenBudgetModal={(budget) =>
+                  setModalState({ type: 'budget', item: budget ?? null })
+                }
+                onOpenSavingsGoalModal={(goal) =>
+                  setModalState({ type: 'savings_goal', item: goal ?? null })
+                }
+                onContributeSavingsGoal={handleContributeSavingsGoal}
+                onNotify={showToast}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'history' && (
-            <HistoryTab
-              allTransactions={allTransactions}
-              accounts={accounts}
-              cards={cards}
-              fxRates={fxRates}
-              hasMoreTransactions={hasMoreOlderTransactions}
-              isLoadingMoreTransactions={isLoadingMoreTransactions}
-              onLoadMoreTransactions={handleLoadMoreTransactions}
-              onOpenTransactionModal={(tx) =>
-                setModalState({ type: 'transaction', item: tx ?? null })
-              }
-              onViewReceipt={(url) => setViewingReceipt(url)}
-            />
+            <Suspense fallback={<TabLoadingFallback label="Cargando Historial..." />}>
+              <HistoryTab
+                allTransactions={allTransactions}
+                accounts={accounts}
+                cards={cards}
+                fxRates={fxRates}
+                hasMoreTransactions={hasMoreOlderTransactions}
+                isLoadingMoreTransactions={isLoadingMoreTransactions}
+                onLoadMoreTransactions={handleLoadMoreTransactions}
+                onOpenTransactionModal={(tx) =>
+                  setModalState({ type: 'transaction', item: tx ?? null })
+                }
+                onViewReceipt={(url) => setViewingReceipt(url)}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'strategy' && (
-            <Suspense
-              fallback={
-                <div className="py-20 text-center text-xs font-black uppercase tracking-widest text-slate-500">
-                  Cargando Estrategia IA...
-                </div>
-              }
-            >
+            <Suspense fallback={<TabLoadingFallback label="Cargando Estrategia IA..." />}>
               <StrategyTab
                 aiStrategy={aiStrategy}
                 isGeneratingStrategy={isGeneratingStrategy}
@@ -2253,13 +2461,7 @@ export default function App() {
           )}
 
           {activeTab === 'ask' && (
-            <Suspense
-              fallback={
-                <div className="py-20 text-center text-xs font-black uppercase tracking-widest text-slate-500">
-                  Cargando Chat Financiero...
-                </div>
-              }
-            >
+            <Suspense fallback={<TabLoadingFallback label="Cargando Chat Financiero..." />}>
               <AskTab
                 messages={chatMessages}
                 isSending={isSendingChat}
@@ -2270,52 +2472,50 @@ export default function App() {
           )}
 
           {activeTab === 'control' && (
-            <ControlTab
-              cards={cards}
-              accounts={accounts}
-              recurringPayments={recurringPayments}
-              detectedSubscriptions={detectedSubscriptions}
-              debts={debts}
-              fxRates={fxRates}
-              onOpenCardModal={(card) => setModalState({ type: 'card', item: card ?? null })}
-              onOpenRecurringModal={(payment) => {
-                setRecurringPrefill(null);
-                setModalState({ type: 'recurring', item: payment ?? null });
-              }}
-              onConvertSubscriptionToRecurring={handleConvertSubscriptionToRecurring}
-              onOpenDebtModal={(debt) => {
-                setDebtDefaultDirection(debt?.direction ?? 'i_owe');
-                setModalState({ type: 'debt', item: debt ?? null });
-              }}
-              onMarkRecurringPaid={handleMarkRecurringPaid}
-              onRecordDebtPayment={handleRecordDebtPayment}
-              onOpenStrategy={() => setActiveTab('strategy')}
-              onNotify={showToast}
-            />
+            <Suspense fallback={<TabLoadingFallback label="Cargando Control..." />}>
+              <ControlTab
+                cards={cards}
+                accounts={accounts}
+                recurringPayments={recurringPayments}
+                detectedSubscriptions={detectedSubscriptions}
+                debts={debts}
+                fxRates={fxRates}
+                onOpenCardModal={(card) => setModalState({ type: 'card', item: card ?? null })}
+                onOpenRecurringModal={(payment) => {
+                  setRecurringPrefill(null);
+                  setModalState({ type: 'recurring', item: payment ?? null });
+                }}
+                onConvertSubscriptionToRecurring={handleConvertSubscriptionToRecurring}
+                onOpenDebtModal={(debt) => {
+                  setDebtDefaultDirection(debt?.direction ?? 'i_owe');
+                  setModalState({ type: 'debt', item: debt ?? null });
+                }}
+                onMarkRecurringPaid={handleMarkRecurringPaid}
+                onRecordDebtPayment={handleRecordDebtPayment}
+                onOpenStrategy={() => setActiveTab('strategy')}
+                onNotify={showToast}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'debts' && (
-            <DebtsTab
-              debts={debts}
-              accounts={accounts}
-              fxRates={fxRates}
-              onOpenDebtModal={(debt, direction) => {
-                setDebtDefaultDirection(direction ?? debt?.direction ?? 'i_owe');
-                setModalState({ type: 'debt', item: debt ?? null });
-              }}
-              onRecordDebtPayment={handleRecordDebtPayment}
-              onNotify={showToast}
-            />
+            <Suspense fallback={<TabLoadingFallback label="Cargando Deudas..." />}>
+              <DebtsTab
+                debts={debts}
+                accounts={accounts}
+                fxRates={fxRates}
+                onOpenDebtModal={(debt, direction) => {
+                  setDebtDefaultDirection(direction ?? debt?.direction ?? 'i_owe');
+                  setModalState({ type: 'debt', item: debt ?? null });
+                }}
+                onRecordDebtPayment={handleRecordDebtPayment}
+                onNotify={showToast}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'wallet' && (
-            <Suspense
-              fallback={
-                <div className="py-20 text-center text-xs font-black uppercase tracking-widest text-slate-500">
-                  Cargando Billetera...
-                </div>
-              }
-            >
+            <Suspense fallback={<TabLoadingFallback label="Cargando Billetera..." />}>
               <WalletTab
                 userProfile={userProfile}
                 walletDocuments={walletDocuments}
@@ -2331,34 +2531,44 @@ export default function App() {
           )}
 
           {activeTab === 'settings' && (
-            <SettingsTab
-              user={user}
-              userProfile={userProfile}
-              fxRates={fxRates}
-              isRegeneratingToken={isRegeneratingToken}
-              browserNotificationsEnabled={browserNotificationsEnabled}
-              browserNotificationPermission={browserNotificationPermission}
-              onToggleBrowserNotifications={handleToggleBrowserNotifications}
-              onRegenerateToken={handleRegenerateRadarToken}
-              onSaveWalletShortcuts={handleSaveWalletShortcuts}
-              onLogout={handleLogout}
-              onNotify={showToast}
-            />
+            <Suspense fallback={<TabLoadingFallback label="Cargando Ajustes..." />}>
+              <SettingsTab
+                user={user}
+                userProfile={userProfile}
+                fxRates={fxRates}
+                isRegeneratingToken={isRegeneratingToken}
+                browserNotificationsEnabled={browserNotificationsEnabled}
+                browserNotificationPermission={browserNotificationPermission}
+                onToggleBrowserNotifications={handleToggleBrowserNotifications}
+                onRegenerateToken={handleRegenerateRadarToken}
+                onSaveWalletShortcuts={handleSaveWalletShortcuts}
+                onLogout={handleLogout}
+                onNotify={showToast}
+              />
+            </Suspense>
           )}
         </AnimatePresence>
 
         {/* Modals */}
-        <BarcodeFullscreenModal
-          documentItem={fullscreenBarcodeDoc}
-          onClose={() => setFullscreenBarcodeDoc(null)}
-        />
+        {fullscreenBarcodeDoc && (
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <BarcodeFullscreenModal
+              documentItem={fullscreenBarcodeDoc}
+              onClose={() => setFullscreenBarcodeDoc(null)}
+            />
+          </Suspense>
+        )}
 
-        <DocumentPhotoViewerModal
-          documentItem={viewingDocumentPhotos}
-          onClose={() => setViewingDocumentPhotos(null)}
-          onEdit={(docItem) => setModalState({ type: 'document', item: docItem })}
-          onShowBarcode={(docItem) => setFullscreenBarcodeDoc(docItem)}
-        />
+        {viewingDocumentPhotos && (
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <DocumentPhotoViewerModal
+              documentItem={viewingDocumentPhotos}
+              onClose={() => setViewingDocumentPhotos(null)}
+              onEdit={(docItem) => setModalState({ type: 'document', item: docItem })}
+              onShowBarcode={(docItem) => setFullscreenBarcodeDoc(docItem)}
+            />
+          </Suspense>
+        )}
 
         <ReceiptViewerModal
           receiptUrl={viewingReceipt}
@@ -2397,33 +2607,45 @@ export default function App() {
           onDelete={(env) => requestDelete('envelopes', env.id, env.name)}
         />
 
-        <SavingsGoalModal
-          isOpen={modalState?.type === 'savings_goal'}
-          editingItem={modalState?.type === 'savings_goal' ? modalState.item : null}
-          accounts={accounts}
-          onClose={closeModal}
-          onSave={handleSaveSavingsGoal}
-          onDelete={(goal) => requestDelete('savings_goals', goal.id, goal.name)}
-        />
+        {(modalState?.type === 'savings_goal' || mountedLazyModals.savings_goal) && (
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <SavingsGoalModal
+              isOpen={modalState?.type === 'savings_goal'}
+              editingItem={modalState?.type === 'savings_goal' ? modalState.item : null}
+              accounts={accounts}
+              onClose={closeModal}
+              onSave={handleSaveSavingsGoal}
+              onDelete={(goal) => requestDelete('savings_goals', goal.id, goal.name)}
+            />
+          </Suspense>
+        )}
 
-        <DebtModal
-          isOpen={modalState?.type === 'debt'}
-          editingItem={modalState?.type === 'debt' ? modalState.item : null}
-          defaultDirection={debtDefaultDirection}
-          onClose={closeModal}
-          onSave={handleSaveDebt}
-          onDelete={(debt) => requestDelete('debts', debt.id, debt.name)}
-        />
+        {(modalState?.type === 'debt' || mountedLazyModals.debt) && (
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <DebtModal
+              isOpen={modalState?.type === 'debt'}
+              editingItem={modalState?.type === 'debt' ? modalState.item : null}
+              defaultDirection={debtDefaultDirection}
+              onClose={closeModal}
+              onSave={handleSaveDebt}
+              onDelete={(debt) => requestDelete('debts', debt.id, debt.name)}
+            />
+          </Suspense>
+        )}
 
-        <TransactionModal
-          isOpen={modalState?.type === 'transaction'}
-          editingItem={modalState?.type === 'transaction' ? modalState.item : null}
-          accounts={accounts}
-          cards={cards}
-          onClose={closeModal}
-          onSave={handleSaveTransaction}
-          onDelete={(tx) => requestDelete('transactions', tx.id, tx.description)}
-        />
+        {(modalState?.type === 'transaction' || mountedLazyModals.transaction) && (
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <TransactionModal
+              isOpen={modalState?.type === 'transaction'}
+              editingItem={modalState?.type === 'transaction' ? modalState.item : null}
+              accounts={accounts}
+              cards={cards}
+              onClose={closeModal}
+              onSave={handleSaveTransaction}
+              onDelete={(tx) => requestDelete('transactions', tx.id, tx.description)}
+            />
+          </Suspense>
+        )}
 
         <BenefitModal
           isOpen={modalState?.type === 'benefit'}
@@ -2454,13 +2676,17 @@ export default function App() {
           onDelete={(budget) => requestDelete('budgets', budget.id, budget.category)}
         />
 
-        <DocumentModal
-          isOpen={modalState?.type === 'document'}
-          editingItem={modalState?.type === 'document' ? modalState.item : null}
-          onClose={closeModal}
-          onSave={handleSaveDocument}
-          onDelete={(docItem) => requestDelete('documents', docItem.id, docItem.title)}
-        />
+        {(modalState?.type === 'document' || mountedLazyModals.document) && (
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <DocumentModal
+              isOpen={modalState?.type === 'document'}
+              editingItem={modalState?.type === 'document' ? modalState.item : null}
+              onClose={closeModal}
+              onSave={handleSaveDocument}
+              onDelete={(docItem) => requestDelete('documents', docItem.id, docItem.title)}
+            />
+          </Suspense>
+        )}
       </main>
 
       {/* Bottom Navigation Mobile (includes Control, Debts & Wallet) */}

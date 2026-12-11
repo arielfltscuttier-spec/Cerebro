@@ -243,17 +243,68 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
               </div>
 
-              <div className="mt-6 space-y-3">
-                <p className="text-xs text-slate-400 leading-relaxed font-medium">
-                  1. Instala **MacroDroid** o **Tasker** en tu Android.
-                  <br />
-                  2. Disparador: Notificación recibida de tus apps de banco.
-                  <br />
-                  3. Acción: Solicitud HTTP POST al URL de arriba.
-                  <br />
-                  4. Body (JSON):{' '}
-                  <code className="text-indigo-400">{`{"text": "[notificación]", "token": "${userProfile?.radarToken}"}`}</code>
+              <div className="mt-6 space-y-4">
+                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                  Configuración en MacroDroid (2 macros recomendadas)
                 </p>
+
+                {/* Macro 1: SMS recibido */}
+                <div className="bg-slate-950/70 p-4 rounded-2xl border border-white/5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-white uppercase tracking-wider">
+                      Macro 1: SMS recibido
+                    </span>
+                    <button
+                      type="button"
+                      className="text-[10px] py-1 px-2.5 bg-white/5 hover:bg-white/10 rounded-lg text-indigo-300 font-bold"
+                      onClick={() =>
+                        copyToClipboard(
+                          `{"text": "{sms_message}", "token": "${userProfile?.radarToken || ''}", "source": "sms", "sender": "{sms_number}"}`,
+                          'JSON de Macro SMS copiado.'
+                        )
+                      }
+                    >
+                      Copiar JSON
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    1. Disparador: <span className="text-white font-semibold">SMS recibido</span> (de cualquier número o filtrando por tus bancos).
+                    <br />
+                    2. Acción: <span className="text-white font-semibold">Solicitud HTTP POST</span> a la Webhook URL de arriba (tipo <code className="text-slate-300">application/json</code>).
+                  </p>
+                  <code className="block text-[11px] text-indigo-300 font-mono break-all bg-slate-950 p-3 rounded-xl border border-white/5">
+                    {`{"text": "{sms_message}", "token": "${userProfile?.radarToken || 'TU_TOKEN'}", "source": "sms", "sender": "{sms_number}"}`}
+                  </code>
+                </div>
+
+                {/* Macro 2: Notificación recibida */}
+                <div className="bg-slate-950/70 p-4 rounded-2xl border border-white/5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-white uppercase tracking-wider">
+                      Macro 2: Notificación recibida (Apps de bancos)
+                    </span>
+                    <button
+                      type="button"
+                      className="text-[10px] py-1 px-2.5 bg-white/5 hover:bg-white/10 rounded-lg text-indigo-300 font-bold"
+                      onClick={() =>
+                        copyToClipboard(
+                          `{"text": "{not_title}: {notification}", "token": "${userProfile?.radarToken || ''}", "source": "notification", "sender": "{not_app_name}"}`,
+                          'JSON de Macro Notificaciones copiado.'
+                        )
+                      }
+                    >
+                      Copiar JSON
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    1. Disparador: <span className="text-white font-semibold">Notificación recibida</span> filtrada por las apps de tus bancos (BNF, Itaú, Ueno, Continental, etc.).
+                    <br />
+                    2. Acción: <span className="text-white font-semibold">Solicitud HTTP POST</span> a la Webhook URL de arriba (tipo <code className="text-slate-300">application/json</code>).
+                  </p>
+                  <code className="block text-[11px] text-indigo-300 font-mono break-all bg-slate-950 p-3 rounded-xl border border-white/5">
+                    {`{"text": "{not_title}: {notification}", "token": "${userProfile?.radarToken || 'TU_TOKEN'}", "source": "notification", "sender": "{not_app_name}"}`}
+                  </code>
+                </div>
               </div>
             </div>
           </div>

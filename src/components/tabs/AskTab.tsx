@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import Markdown from 'react-markdown';
 import { Loader2, MessageCircle, Send, Sparkles, Trash2, User as UserIcon } from 'lucide-react';
 import type { FinanceChatMessage } from '../../types';
 import { cn } from '../../lib/format';
+
+const Markdown = lazy(() => import('react-markdown'));
 import { CardWrapper } from '../ui/CardWrapper';
 import { Button } from '../ui/Button';
 
@@ -144,60 +145,62 @@ const AskTab: React.FC<AskTabProps> = ({
                       <p className="whitespace-pre-wrap">{msg.text}</p>
                     ) : (
                       <div className="space-y-2 text-sm text-slate-200">
-                        <Markdown
-                          components={{
-                            p: ({ children }) => <p className="leading-relaxed">{children}</p>,
-                            ul: ({ children }) => (
-                              <ul className="list-disc pl-5 space-y-1 text-slate-300">{children}</ul>
-                            ),
-                            ol: ({ children }) => (
-                              <ol className="list-decimal pl-5 space-y-1 text-slate-300">
-                                {children}
-                              </ol>
-                            ),
-                            li: ({ children }) => <li>{children}</li>,
-                            strong: ({ children }) => (
-                              <strong className="font-black text-white">{children}</strong>
-                            ),
-                            h1: ({ children }) => (
-                              <h1 className="text-base font-black text-white mt-2">{children}</h1>
-                            ),
-                            h2: ({ children }) => (
-                              <h2 className="text-sm font-black text-indigo-300 uppercase tracking-wider mt-3">
-                                {children}
-                              </h2>
-                            ),
-                            h3: ({ children }) => (
-                              <h3 className="text-xs font-black text-white uppercase tracking-wider mt-2">
-                                {children}
-                              </h3>
-                            ),
-                            code: ({ children }) => (
-                              <code className="px-1.5 py-0.5 rounded bg-white/10 text-indigo-300 font-mono text-xs">
-                                {children}
-                              </code>
-                            ),
-                            table: ({ children }) => (
-                              <div className="overflow-x-auto my-2">
-                                <table className="w-full text-xs border-collapse border border-white/10">
+                        <Suspense fallback={<p className="whitespace-pre-wrap">{msg.text}</p>}>
+                          <Markdown
+                            components={{
+                              p: ({ children }) => <p className="leading-relaxed">{children}</p>,
+                              ul: ({ children }) => (
+                                <ul className="list-disc pl-5 space-y-1 text-slate-300">{children}</ul>
+                              ),
+                              ol: ({ children }) => (
+                                <ol className="list-decimal pl-5 space-y-1 text-slate-300">
                                   {children}
-                                </table>
-                              </div>
-                            ),
-                            th: ({ children }) => (
-                              <th className="border border-white/10 bg-white/5 px-2.5 py-1.5 text-left font-black text-white">
-                                {children}
-                              </th>
-                            ),
-                            td: ({ children }) => (
-                              <td className="border border-white/10 px-2.5 py-1.5 text-slate-300">
-                                {children}
-                              </td>
-                            ),
-                          }}
-                        >
-                          {msg.text}
-                        </Markdown>
+                                </ol>
+                              ),
+                              li: ({ children }) => <li>{children}</li>,
+                              strong: ({ children }) => (
+                                <strong className="font-black text-white">{children}</strong>
+                              ),
+                              h1: ({ children }) => (
+                                <h1 className="text-base font-black text-white mt-2">{children}</h1>
+                              ),
+                              h2: ({ children }) => (
+                                <h2 className="text-sm font-black text-indigo-300 uppercase tracking-wider mt-3">
+                                  {children}
+                                </h2>
+                              ),
+                              h3: ({ children }) => (
+                                <h3 className="text-xs font-black text-white uppercase tracking-wider mt-2">
+                                  {children}
+                                </h3>
+                              ),
+                              code: ({ children }) => (
+                                <code className="px-1.5 py-0.5 rounded bg-white/10 text-indigo-300 font-mono text-xs">
+                                  {children}
+                                </code>
+                              ),
+                              table: ({ children }) => (
+                                <div className="overflow-x-auto my-2">
+                                  <table className="w-full text-xs border-collapse border border-white/10">
+                                    {children}
+                                  </table>
+                                </div>
+                              ),
+                              th: ({ children }) => (
+                                <th className="border border-white/10 bg-white/5 px-2.5 py-1.5 text-left font-black text-white">
+                                  {children}
+                                </th>
+                              ),
+                              td: ({ children }) => (
+                                <td className="border border-white/10 px-2.5 py-1.5 text-slate-300">
+                                  {children}
+                                </td>
+                              ),
+                            }}
+                          >
+                            {msg.text}
+                          </Markdown>
+                        </Suspense>
                       </div>
                     )}
                   </div>

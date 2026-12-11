@@ -65,7 +65,9 @@
         "status": { "type": "string", "enum": ["pending", "confirmed", "rejected"] },
         "source": { "type": "string", "enum": ["webhook", "email", "Manual"] },
         "detectedAccountId": { "type": "string", "maxLength": 128 },
-        "detectedCardId": { "type": "string", "maxLength": 128 }
+        "detectedCardId": { "type": "string", "maxLength": 128 },
+        "needsAmount": { "type": "boolean" },
+        "inboundMessageId": { "type": "string", "maxLength": 128 }
       },
       "required": ["amount", "rawText", "detectedCategory", "detectedAccount", "date", "ownerId", "status"]
     },
@@ -239,6 +241,21 @@
         "ownerId": { "type": "string" }
       },
       "required": ["type", "title", "holderName", "frontPath", "isFavorite", "ownerId"]
+    },
+    "InboundMessage": {
+      "title": "Inbound Message",
+      "description": "Every SMS, notification, email, or manual message received by the Radar webhooks and its processing status.",
+      "type": "object",
+      "properties": {
+        "source": { "type": "string", "enum": ["sms", "notification", "email", "manual"] },
+        "sender": { "type": "string", "maxLength": 100 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "receivedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["processed", "needs_amount", "not_understood", "ignored", "duplicate"] },
+        "pendingId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["source", "text", "receivedAt", "status", "ownerId"]
     }
   },
   "firestore": {
@@ -301,6 +318,10 @@
     "/documents/{documentId}": {
       "schema": "WalletDocument",
       "description": "Personal documents stored in the user's digital wallet."
+    },
+    "/inbound_messages/{messageId}": {
+      "schema": "InboundMessage",
+      "description": "Inbound SMS, app notification, email, or manual messages logged by the Radar."
     }
   }
 }

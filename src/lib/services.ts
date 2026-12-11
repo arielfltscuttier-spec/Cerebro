@@ -1506,18 +1506,20 @@ export interface ManualPendingPayload {
   merchant?: string;
   detectedAccountId?: string;
   detectedCardId?: string;
+  needsAmount?: boolean;
+  inboundMessageId?: string;
 }
 
 export async function createManualPendingTransaction(
   uid: string,
   payload: ManualPendingPayload
-): Promise<void> {
+): Promise<string> {
   const cleanMerchant = payload.merchant?.trim().slice(0, 100) || '';
   const pendingPayload: Record<string, unknown> = {
-    amount: payload.amount,
+    amount: payload.needsAmount ? 0 : payload.amount,
     rawText: payload.rawText.trim().slice(0, 1000),
-    detectedAccount: payload.detectedAccount,
-    detectedCategory: payload.detectedCategory,
+    detectedAccount: payload.detectedAccount.trim().slice(0, 100) || 'Otro',
+    detectedCategory: payload.detectedCategory.trim().slice(0, 100) || 'Varios',
     date: new Date().toISOString(),
     ownerId: uid,
     status: 'pending',
@@ -1533,6 +1535,19 @@ export async function createManualPendingTransaction(
   if (payload.detectedCardId) {
     pendingPayload.detectedCardId = payload.detectedCardId;
   }
+  if (payload.needsAmount) {
+    pendingPayload.needsAmount = true;
+  }
+  if (payload.inboundMessageId) {
+    pendingPayload.inboundMessageId = payload.inboundMessageId.slice(0, 128);
+  }
 
-  await addDoc(collection(db, 'pending_transactions'), pendingPayload);
+  const ref = await addDoc(collection(db, 'pending_transactions'), pendingPayload);
+  return ref.id;
+}
+
+export async function discardInboundMessage(id: string): Promise<void> {
+  await updateDoc(doc(db, 'inbound_messages', id), {
+    status: 'ignored',
+  });
 }

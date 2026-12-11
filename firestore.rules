@@ -64,7 +64,7 @@ service cloud.firestore {
 
     function isValidPendingTransaction(data) {
       return data.keys().hasAll(['amount', 'rawText', 'detectedCategory', 'detectedAccount', 'date', 'ownerId', 'status'])
-          && data.keys().hasOnly(['amount', 'rawText', 'detectedCategory', 'detectedAccount', 'merchant', 'date', 'ownerId', 'status', 'source', 'detectedAccountId', 'detectedCardId'])
+          && data.keys().hasOnly(['amount', 'rawText', 'detectedCategory', 'detectedAccount', 'merchant', 'date', 'ownerId', 'status', 'source', 'detectedAccountId', 'detectedCardId', 'needsAmount', 'inboundMessageId'])
           && data.amount is number
           && data.rawText is string && data.rawText.size() <= 1000
           && data.detectedCategory is string && data.detectedCategory.size() <= 100
@@ -75,7 +75,21 @@ service cloud.firestore {
           && data.status in ['pending', 'confirmed', 'rejected']
           && (!('source' in data) || data.source in ['webhook', 'email', 'Manual'])
           && (!('detectedAccountId' in data) || (data.detectedAccountId is string && data.detectedAccountId.size() <= 128))
-          && (!('detectedCardId' in data) || (data.detectedCardId is string && data.detectedCardId.size() <= 128));
+          && (!('detectedCardId' in data) || (data.detectedCardId is string && data.detectedCardId.size() <= 128))
+          && (!('needsAmount' in data) || data.needsAmount is bool)
+          && (!('inboundMessageId' in data) || (data.inboundMessageId is string && data.inboundMessageId.size() <= 128));
+    }
+
+    function isValidInboundMessage(data) {
+      return data.keys().hasAll(['source', 'text', 'receivedAt', 'status', 'ownerId'])
+          && data.keys().hasOnly(['source', 'sender', 'text', 'receivedAt', 'status', 'pendingId', 'ownerId'])
+          && data.source in ['sms', 'notification', 'email', 'manual']
+          && (!('sender' in data) || (data.sender is string && data.sender.size() <= 100))
+          && data.text is string && data.text.size() > 0 && data.text.size() <= 2000
+          && data.receivedAt is string && data.receivedAt.size() > 0 && data.receivedAt.size() <= 64
+          && data.status in ['processed', 'needs_amount', 'not_understood', 'ignored', 'duplicate']
+          && (!('pendingId' in data) || (data.pendingId is string && data.pendingId.size() <= 128))
+          && data.ownerId == request.auth.uid;
     }
 
     function isValidCard(data) {
@@ -395,6 +409,19 @@ service cloud.firestore {
                     && incoming().ownerId == existing().ownerId
                     && isValidDocument(incoming());
       allow delete: if isValidId(docId) && isOwner(existing().ownerId);
+    }
+
+    match /inbound_messages/{msgId} {
+      allow get: if isSignedIn() && isValidId(msgId) && (resource == null || isOwner(resource.data.ownerId));
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(msgId) && isValidInboundMessage(incoming())
+                    && incoming().source == 'manual';
+      allow update: if isVerified() && isValidId(msgId) && isOwner(existing().ownerId)
+                    && isValidInboundMessage(incoming())
+                    && incoming().ownerId == existing().ownerId
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+                    && incoming().status == 'ignored';
+      allow delete: if isValidId(msgId) && isOwner(existing().ownerId);
     }
   }
 }
