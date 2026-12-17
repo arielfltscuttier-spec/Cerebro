@@ -763,6 +763,407 @@ Reglas:
   };
 }
 
+const MAX_IMPORT_IMAGES = 5;
+const MAX_IMPORT_TOTAL_BASE64_CHARS = 7_500_000;
+
+type ImportedAccountKind = "savings" | "checking";
+type ImportedCardBrand = "visa" | "mastercard" | "amex" | "other";
+
+interface SanitizedImportedAccount {
+  bank: string | null;
+  name: string | null;
+  accountKind: ImportedAccountKind | null;
+  last4: string | null;
+  currency: AllowedCurrency;
+  balance: number | null;
+}
+
+interface SanitizedImportedCard {
+  bank: string | null;
+  name: string | null;
+  brand: ImportedCardBrand | null;
+  last4: string | null;
+  currency: AllowedCurrency;
+  limit: number | null;
+  currentBalance: number | null;
+  closingDay: number | null;
+  dueDay: number | null;
+  dueDate: string | null;
+  expiryMonth: number | null;
+  expiryYear: number | null;
+}
+
+interface SanitizedImportedLoan {
+  bank: string | null;
+  name: string | null;
+  currency: AllowedCurrency;
+  principal: number | null;
+  balance: number | null;
+  installmentAmount: number | null;
+  installmentsTotal: number | null;
+  installmentsPaid: number | null;
+  dueDay: number | null;
+  interestRate: number | null;
+}
+
+interface SanitizedImportFinancialResult {
+  accounts: SanitizedImportedAccount[];
+  cards: SanitizedImportedCard[];
+  loans: SanitizedImportedLoan[];
+  warnings: string[];
+}
+
+const IMPORT_FINANCIAL_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    accounts: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          bank: { type: Type.STRING, nullable: true },
+          name: { type: Type.STRING, nullable: true },
+          accountKind: {
+            type: Type.STRING,
+            enum: ["savings", "checking"],
+            nullable: true,
+          },
+          last4: { type: Type.STRING, nullable: true },
+          currency: {
+            type: Type.STRING,
+            enum: [...ALLOWED_CURRENCIES],
+          },
+          balance: { type: Type.NUMBER, nullable: true },
+        },
+        required: ["bank", "name", "accountKind", "last4", "currency", "balance"],
+      },
+    },
+    cards: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          bank: { type: Type.STRING, nullable: true },
+          name: { type: Type.STRING, nullable: true },
+          brand: {
+            type: Type.STRING,
+            enum: ["visa", "mastercard", "amex", "other"],
+            nullable: true,
+          },
+          last4: { type: Type.STRING, nullable: true },
+          currency: {
+            type: Type.STRING,
+            enum: [...ALLOWED_CURRENCIES],
+          },
+          limit: { type: Type.NUMBER, nullable: true },
+          currentBalance: { type: Type.NUMBER, nullable: true },
+          closingDay: { type: Type.INTEGER, nullable: true },
+          dueDay: { type: Type.INTEGER, nullable: true },
+          dueDate: { type: Type.STRING, nullable: true },
+          expiryMonth: { type: Type.INTEGER, nullable: true },
+          expiryYear: { type: Type.INTEGER, nullable: true },
+        },
+        required: [
+          "bank",
+          "name",
+          "brand",
+          "last4",
+          "currency",
+          "limit",
+          "currentBalance",
+          "closingDay",
+          "dueDay",
+          "dueDate",
+          "expiryMonth",
+          "expiryYear",
+        ],
+      },
+    },
+    loans: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          bank: { type: Type.STRING, nullable: true },
+          name: { type: Type.STRING, nullable: true },
+          currency: {
+            type: Type.STRING,
+            enum: [...ALLOWED_CURRENCIES],
+          },
+          principal: { type: Type.NUMBER, nullable: true },
+          balance: { type: Type.NUMBER, nullable: true },
+          installmentAmount: { type: Type.NUMBER, nullable: true },
+          installmentsTotal: { type: Type.INTEGER, nullable: true },
+          installmentsPaid: { type: Type.INTEGER, nullable: true },
+          dueDay: { type: Type.INTEGER, nullable: true },
+          interestRate: { type: Type.NUMBER, nullable: true },
+        },
+        required: [
+          "bank",
+          "name",
+          "currency",
+          "principal",
+          "balance",
+          "installmentAmount",
+          "installmentsTotal",
+          "installmentsPaid",
+          "dueDay",
+          "interestRate",
+        ],
+      },
+    },
+    warnings: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+  },
+  required: ["accounts", "cards", "loans", "warnings"],
+};
+
+function stripSensitiveSequences(raw: string): string {
+  return raw
+    .replace(/(?:cvv|cvc|c[óo]digo\s+de\s+seguridad|pin|token)\s*[:#-]?\s*\d{3,8}/gi, "")
+    .replace(/\b\d{4}(?:[\s-]\d{4}){1,4}\b/g, "")
+    .replace(/\b\d{4}[\s-]\d{6}[\s-]\d{5}\b/g, "")
+    .replace(/\d{8,}/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function sanitizeOptionalText(value: unknown, maxLen = 60): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = stripSensitiveSequences(value).slice(0, maxLen).trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function sanitizeLast4(value: unknown): string | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const digits = String(value).replace(/\D/g, "");
+  if (digits.length < 4) return null;
+  return digits.slice(-4);
+}
+
+function sanitizeImportCurrency(value: unknown): AllowedCurrency {
+  const upper = typeof value === "string" ? value.toUpperCase().trim() : "";
+  if (upper === "USD" || upper === "BRL" || upper === "PYG") {
+    return upper;
+  }
+  return "PYG";
+}
+
+function sanitizeNonNegativeNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num * 100) / 100;
+}
+
+function sanitizeIntRange(value: unknown, min: number, max: number): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < min || num > max) {
+    return null;
+  }
+  return num;
+}
+
+function sanitizeIsoDateOnly(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [y, m, d] = trimmed.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeAccountKind(value: unknown): ImportedAccountKind | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.toLowerCase().trim();
+  if (normalized === "savings" || normalized.includes("ahorro")) return "savings";
+  if (normalized === "checking" || normalized.includes("corriente")) return "checking";
+  return null;
+}
+
+function sanitizeCardBrand(value: unknown): ImportedCardBrand | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.toLowerCase().trim();
+  if (normalized === "visa") return "visa";
+  if (normalized === "mastercard" || normalized === "master card" || normalized === "master") {
+    return "mastercard";
+  }
+  if (normalized === "amex" || normalized.includes("american express")) return "amex";
+  if (normalized === "other" || normalized === "otra") return "other";
+  return null;
+}
+
+async function parseFinancialScreenshots(
+  images: Array<{ imageBase64: string; mimeType: string }>
+): Promise<SanitizedImportFinancialResult> {
+  const ai = createAIClient();
+  const model = getGeminiModel();
+  const todayStr = getTodayIsoDate();
+
+  const prompt = `Analiza estas capturas de pantalla de una app bancaria o resumen financiero (contexto Paraguay, fecha de referencia ${todayStr}) y extrae TODAS las cuentas bancarias, tarjetas de crédito y préstamos visibles en JSON estricto.
+
+REGLAS OBLIGATORIAS DE SEGURIDAD Y FORMATO:
+1. SEGURIDAD ESTRICTA: NUNCA devuelvas números completos de tarjetas ni de cuentas bancarias, ni CVV/CVC, ni códigos de seguridad, ni PIN, ni claves, ni tokens. En "last4" devuelve ÚNICAMENTE los últimos 4 dígitos (ej: "1234"). Tampoco incluyas números completos dentro de "name", "bank" ni "warnings".
+2. CONTEXTO PARAGUAY: Moneda por defecto "PYG" si ves "Gs", "₲", "PYG" o si no se especifica otra. Usa "USD" para dólares (US$, USD) y "BRL" para reales (R$, BRL).
+3. MONTOS: Devuelve números puros SIN separadores de miles ni símbolos (ej: "1.500.000" -> 1500000, "Gs. 450.000" -> 450000). Si un monto no se ve o es ilegible, usa null.
+4. TIPOS DE CUENTA: "Caja de ahorro" / "C.A." -> accountKind = "savings". "Cuenta corriente" / "C.C." -> accountKind = "checking". Si no está claro -> null.
+5. TARJETAS DE CRÉDITO:
+   - brand: "visa", "mastercard", "amex" u "other" (o null si no se ve).
+   - limit: línea/límite de crédito total.
+   - currentBalance: deuda actual / saldo utilizado / monto a pagar del resumen.
+   - closingDay / dueDay: enteros del 1 al 31 si aparecen.
+   - dueDate: fecha de vencimiento del pago en formato yyyy-MM-dd si figura una fecha completa.
+   - expiryMonth (1-12) y expiryYear (ej: 2029): vencimiento del plástico (MM/AA -> 20AA), distinto de dueDate.
+6. PRÉSTAMOS (loans):
+   - principal: capital original o monto prestado.
+   - balance: saldo pendiente actual.
+   - installmentAmount: monto de cuota mensual.
+   - installmentsTotal / installmentsPaid: total de cuotas y cuotas pagadas (enteros).
+   - dueDay: día de vencimiento de cuota (1-31).
+   - interestRate: tasa de interés anual en % (número, ej: 18.5).
+7. SIN INVENTAR: Cualquier campo que no aparezca claramente en las capturas debe ser null.
+8. FUSIÓN: Si varias capturas muestran el mismo producto (misma cuenta, tarjeta o préstamo), combínalo en un solo ítem sin duplicarlo.
+9. WARNINGS: Agrega en "warnings" (en español breve) cualquier dato dudoso, cortado o ambiguo. Devuelve solo JSON válido.`;
+
+  const parts: Array<
+    | { inlineData: { mimeType: string; data: string } }
+    | { text: string }
+  > = [
+    ...images.map((img) => ({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.imageBase64,
+      },
+    })),
+    { text: prompt },
+  ];
+
+  const result = await ai.models.generateContent({
+    model,
+    contents: { parts },
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: IMPORT_FINANCIAL_RESPONSE_SCHEMA,
+    },
+  });
+
+  const rawText = (result.text || "").trim();
+  const parsed = JSON.parse(rawText) as {
+    accounts?: unknown;
+    cards?: unknown;
+    loans?: unknown;
+    warnings?: unknown;
+  };
+
+  const accounts: SanitizedImportedAccount[] = [];
+  if (Array.isArray(parsed.accounts)) {
+    for (const raw of parsed.accounts.slice(0, 30)) {
+      if (!raw || typeof raw !== "object") continue;
+      const obj = raw as Record<string, unknown>;
+      const bank = sanitizeOptionalText(obj.bank, 60);
+      const name = sanitizeOptionalText(obj.name, 60);
+      const accountKind = sanitizeAccountKind(obj.accountKind);
+      const last4 = sanitizeLast4(obj.last4);
+      const currency = sanitizeImportCurrency(obj.currency);
+      const balance = sanitizeNonNegativeNumber(obj.balance);
+
+      if (!bank && !name && !last4 && balance === null) continue;
+      accounts.push({ bank, name, accountKind, last4, currency, balance });
+    }
+  }
+
+  const cards: SanitizedImportedCard[] = [];
+  if (Array.isArray(parsed.cards)) {
+    for (const raw of parsed.cards.slice(0, 30)) {
+      if (!raw || typeof raw !== "object") continue;
+      const obj = raw as Record<string, unknown>;
+      const bank = sanitizeOptionalText(obj.bank, 60);
+      const name = sanitizeOptionalText(obj.name, 60);
+      const brand = sanitizeCardBrand(obj.brand);
+      const last4 = sanitizeLast4(obj.last4);
+      const currency = sanitizeImportCurrency(obj.currency);
+      const limit = sanitizeNonNegativeNumber(obj.limit);
+      const currentBalance = sanitizeNonNegativeNumber(obj.currentBalance);
+      const closingDay = sanitizeIntRange(obj.closingDay, 1, 31);
+      const dueDay = sanitizeIntRange(obj.dueDay, 1, 31);
+      const dueDate = sanitizeIsoDateOnly(obj.dueDate);
+      const expiryMonth = sanitizeIntRange(obj.expiryMonth, 1, 12);
+      const expiryYear = sanitizeIntRange(obj.expiryYear, 2020, 2100);
+
+      if (!bank && !name && !brand && !last4 && limit === null && currentBalance === null) {
+        continue;
+      }
+      cards.push({
+        bank,
+        name,
+        brand,
+        last4,
+        currency,
+        limit,
+        currentBalance,
+        closingDay,
+        dueDay,
+        dueDate,
+        expiryMonth,
+        expiryYear,
+      });
+    }
+  }
+
+  const loans: SanitizedImportedLoan[] = [];
+  if (Array.isArray(parsed.loans)) {
+    for (const raw of parsed.loans.slice(0, 30)) {
+      if (!raw || typeof raw !== "object") continue;
+      const obj = raw as Record<string, unknown>;
+      const bank = sanitizeOptionalText(obj.bank, 60);
+      const name = sanitizeOptionalText(obj.name, 60);
+      const currency = sanitizeImportCurrency(obj.currency);
+      const principal = sanitizeNonNegativeNumber(obj.principal);
+      const balance = sanitizeNonNegativeNumber(obj.balance);
+      const installmentAmount = sanitizeNonNegativeNumber(obj.installmentAmount);
+      const installmentsTotal = sanitizeIntRange(obj.installmentsTotal, 1, 600);
+      const installmentsPaid = sanitizeIntRange(obj.installmentsPaid, 0, 600);
+      const dueDay = sanitizeIntRange(obj.dueDay, 1, 31);
+      const rawRate = sanitizeNonNegativeNumber(obj.interestRate);
+      const interestRate = rawRate !== null && rawRate <= 1000 ? rawRate : null;
+
+      if (!bank && !name && principal === null && balance === null) continue;
+      loans.push({
+        bank,
+        name,
+        currency,
+        principal,
+        balance,
+        installmentAmount,
+        installmentsTotal,
+        installmentsPaid,
+        dueDay,
+        interestRate,
+      });
+    }
+  }
+
+  const warnings: string[] = [];
+  if (Array.isArray(parsed.warnings)) {
+    for (const rawWarning of parsed.warnings.slice(0, 20)) {
+      const cleaned = sanitizeOptionalText(rawWarning, 200);
+      if (cleaned) warnings.push(cleaned);
+    }
+  }
+
+  return { accounts, cards, loans, warnings };
+}
+
 const MOVEMENT_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -1387,6 +1788,81 @@ async function startServer() {
         console.error("Receipt AI Error:", error?.message || error);
         return res.status(500).json({
           error: error?.message || "No se pudo analizar la foto del ticket.",
+        });
+      }
+    }
+  );
+
+  // AI Import Financial Data from Bank Screenshots (8 MB body limit ONLY on this route, Authenticated + Rate Limited)
+  // SECURITY: Screenshots are processed strictly in memory and NEVER stored or logged.
+  app.post(
+    "/api/ai/import-financial",
+    express.json({ limit: "8mb" }),
+    requireFirebaseAuth,
+    aiRateLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const rawImages = (req.body as { images?: unknown } | undefined)?.images;
+
+        if (!Array.isArray(rawImages) || rawImages.length < 1 || rawImages.length > MAX_IMPORT_IMAGES) {
+          return res.status(400).json({
+            error: `Debes enviar entre 1 y ${MAX_IMPORT_IMAGES} imágenes.`,
+          });
+        }
+
+        const sanitizedImages: Array<{ imageBase64: string; mimeType: string }> = [];
+        let totalBase64Length = 0;
+
+        for (const entry of rawImages) {
+          if (!entry || typeof entry !== "object") {
+            return res.status(400).json({ error: "Formato de imagen inválido." });
+          }
+          const { imageBase64, mimeType } = entry as {
+            imageBase64?: unknown;
+            mimeType?: unknown;
+          };
+
+          if (typeof imageBase64 !== "string" || !imageBase64.trim()) {
+            return res.status(400).json({ error: "Cada imagen debe incluir datos en base64." });
+          }
+
+          const normalizedMime = typeof mimeType === "string" ? mimeType.toLowerCase().trim() : "";
+          if (!ALLOWED_RECEIPT_MIME_TYPES.has(normalizedMime)) {
+            return res.status(400).json({
+              error: "Formato de imagen no soportado. Usa JPG, PNG, WEBP o HEIC.",
+            });
+          }
+
+          const cleanBase64 = imageBase64
+            .trim()
+            .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "")
+            .replace(/\s+/g, "");
+
+          if (!cleanBase64 || !/^[A-Za-z0-9+/]+=*$/.test(cleanBase64)) {
+            return res.status(400).json({ error: "Una de las imágenes en base64 no es válida." });
+          }
+
+          totalBase64Length += cleanBase64.length;
+          if (totalBase64Length > MAX_IMPORT_TOTAL_BASE64_CHARS) {
+            return res.status(400).json({
+              error: "El tamaño total de las imágenes supera el límite permitido.",
+            });
+          }
+
+          const effectiveMime = normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime;
+          sanitizedImages.push({ imageBase64: cleanBase64, mimeType: effectiveMime });
+        }
+
+        if (!isAIConfigured()) {
+          return res.status(500).json({ error: "IA no configurada en el servidor." });
+        }
+
+        const parsed = await parseFinancialScreenshots(sanitizedImages);
+        return res.json(parsed);
+      } catch (error: any) {
+        console.error("Import Financial AI Error:", error?.message || "Error inesperado");
+        return res.status(500).json({
+          error: error?.message || "No se pudieron analizar las capturas.",
         });
       }
     }

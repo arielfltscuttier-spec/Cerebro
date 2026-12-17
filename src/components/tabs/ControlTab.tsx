@@ -8,6 +8,7 @@ import {
   HandCoins,
   Plus,
   Repeat,
+  ScanLine,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
@@ -35,6 +36,7 @@ interface ControlTabProps {
   debts: Debt[];
   fxRates: FxRates;
   onOpenCardModal: (card?: Card | null) => void;
+  onOpenImportModal: () => void;
   onOpenRecurringModal: (payment?: RecurringPayment | null) => void;
   onConvertSubscriptionToRecurring: (sub: DetectedSubscription) => void;
   onOpenDebtModal: (debt?: Debt | null) => void;
@@ -42,6 +44,27 @@ interface ControlTabProps {
   onRecordDebtPayment: (debt: Debt, amount: number, accountId: string) => Promise<void>;
   onOpenStrategy: () => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
+}
+
+const CARD_BRAND_LABELS: Record<NonNullable<Card['brand']>, string> = {
+  visa: 'Visa',
+  mastercard: 'Mastercard',
+  amex: 'Amex',
+  other: 'Tarjeta',
+};
+
+function formatCardMeta(card: Card): string | null {
+  const brandLabel = card.brand ? CARD_BRAND_LABELS[card.brand] : null;
+  const brandAndLast4 = [brandLabel, card.last4 ? `****${card.last4}` : null]
+    .filter(Boolean)
+    .join(' ');
+  const expiryText =
+    typeof card.expiryMonth === 'number' && typeof card.expiryYear === 'number'
+      ? `vence ${String(card.expiryMonth).padStart(2, '0')}/${String(card.expiryYear).slice(-2)}`
+      : null;
+
+  const parts = [card.bank || null, brandAndLast4 || null, expiryText].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 export const ControlTab: React.FC<ControlTabProps> = ({
@@ -52,6 +75,7 @@ export const ControlTab: React.FC<ControlTabProps> = ({
   debts,
   fxRates,
   onOpenCardModal,
+  onOpenImportModal,
   onOpenRecurringModal,
   onConvertSubscriptionToRecurring,
   onOpenDebtModal,
@@ -593,12 +617,26 @@ export const ControlTab: React.FC<ControlTabProps> = ({
       </CardWrapper>
 
       <CardWrapper title="Estado de Líneas de Crédito">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+          <p className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">
+            Tarjetas <span className="font-light">Registradas</span>
+          </p>
+          <Button
+            variant="ghost"
+            icon={ScanLine}
+            onClick={onOpenImportModal}
+            className="text-[10px] font-black uppercase tracking-widest py-1.5 border border-indigo-500/20 text-indigo-300 hover:bg-indigo-500/10"
+          >
+            Importar desde captura
+          </Button>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {cards.map((card) => {
             const usagePercent =
               card.limit > 0 ? Math.min((card.currentBalance / card.limit) * 100, 100) : 0;
             const available = card.limit - card.currentBalance;
             const due = nextDueDate(card, today);
+            const cardMeta = formatCardMeta(card);
 
             return (
               <div
@@ -606,12 +644,17 @@ export const ControlTab: React.FC<ControlTabProps> = ({
                 onClick={() => onOpenCardModal(card)}
                 className="cursor-pointer bg-slate-900/40 backdrop-blur-xl border border-white/5 rounded-3xl p-5 hover:border-indigo-500/30 transition-all relative group overflow-hidden"
               >
-                <div className="flex justify-between items-start mb-4">
-                  <div>
-                    <p className="text-xs font-black text-white uppercase tracking-tight">
+                <div className="flex justify-between items-start mb-4 gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-white uppercase tracking-tight truncate">
                       {card.name}
                     </p>
-                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-none mt-1">
+                    {cardMeta && (
+                      <p className="text-[10px] font-bold text-indigo-300/80 tracking-wide mt-1 truncate">
+                        {cardMeta}
+                      </p>
+                    )}
+                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-none mt-1.5">
                       {due ? `Vence: ${format(due, 'd MMM')}` : 'Sin fecha'}
                       {card.closingDay ? ` · Cierre día ${card.closingDay}` : ''}
                     </p>

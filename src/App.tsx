@@ -118,6 +118,7 @@ import type {
   FinanceChatMessage,
   FxRates,
   GroceryReceipt,
+  ImportFinancialResponse,
   InboundMessage,
   ModalState,
   NetWorthSnapshot,
@@ -188,6 +189,11 @@ const DocumentPhotoViewerModal = lazy(() =>
 const BarcodeFullscreenModal = lazy(() =>
   import('./components/modals/BarcodeFullscreenModal').then((m) => ({
     default: m.BarcodeFullscreenModal,
+  }))
+);
+const ImportFromScreenshotModal = lazy(() =>
+  import('./components/modals/ImportFromScreenshotModal').then((m) => ({
+    default: m.ImportFromScreenshotModal,
   }))
 );
 
@@ -296,6 +302,7 @@ export default function App() {
   const [viewingReceipt, setViewingReceipt] = useState<string | null>(null);
   const [viewingDocumentPhotos, setViewingDocumentPhotos] = useState<WalletDocument | null>(null);
   const [fullscreenBarcodeDoc, setFullscreenBarcodeDoc] = useState<WalletDocument | null>(null);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
   useEffect(() => {
     const type = modalState?.type;
@@ -1332,6 +1339,54 @@ export default function App() {
     return (await response.json()) as ParsedReceiptResponse;
   };
 
+  const handleAnalyzeFinancialScreenshots = async (
+    images: Array<{ imageBase64: string; mimeType: string }>
+  ): Promise<ImportFinancialResponse> => {
+    if (!auth.currentUser) {
+      throw new Error('Sesión no disponible.');
+    }
+    const idToken = await auth.currentUser.getIdToken();
+    const response = await fetch('/api/ai/import-financial', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ images }),
+    });
+
+    if (!response.ok) {
+      const errorData = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errorData.error || `Error al analizar las capturas (${response.status})`);
+    }
+
+    return (await response.json()) as ImportFinancialResponse;
+  };
+
+  const handleImportSaveAccount = async (
+    payload: AccountPayload,
+    existingId?: string
+  ): Promise<void> => {
+    if (!user) throw new Error('Sesión no disponible.');
+    await saveAccount(user.uid, payload, existingId);
+  };
+
+  const handleImportSaveCard = async (
+    payload: CardPayload,
+    existingItem?: Card | null
+  ): Promise<void> => {
+    if (!user) throw new Error('Sesión no disponible.');
+    await saveCard(user.uid, payload, existingItem);
+  };
+
+  const handleImportSaveDebt = async (
+    payload: DebtPayload,
+    existingItem?: Debt | null
+  ): Promise<void> => {
+    if (!user) throw new Error('Sesión no disponible.');
+    await saveDebt(user.uid, payload, existingItem);
+  };
+
   const handleSaveGroceryReceipt = async (
     payload: SaveGroceryReceiptPayload,
     file: File
@@ -2356,6 +2411,7 @@ export default function App() {
               onOpenAccountModal={(acc) =>
                 setModalState({ type: 'account', item: acc ?? null })
               }
+              onOpenImportModal={() => setIsImportModalOpen(true)}
               onOpenAssetModal={(asset) =>
                 setModalState({ type: 'asset', item: asset ?? null })
               }
@@ -2498,6 +2554,7 @@ export default function App() {
                 debts={debts}
                 fxRates={fxRates}
                 onOpenCardModal={(card) => setModalState({ type: 'card', item: card ?? null })}
+                onOpenImportModal={() => setIsImportModalOpen(true)}
                 onOpenRecurringModal={(payment) => {
                   setRecurringPrefill(null);
                   setModalState({ type: 'recurring', item: payment ?? null });
@@ -2525,6 +2582,7 @@ export default function App() {
                   setDebtDefaultDirection(direction ?? debt?.direction ?? 'i_owe');
                   setModalState({ type: 'debt', item: debt ?? null });
                 }}
+                onOpenImportModal={() => setIsImportModalOpen(true)}
                 onRecordDebtPayment={handleRecordDebtPayment}
                 onNotify={showToast}
               />
@@ -2701,6 +2759,23 @@ export default function App() {
               onClose={closeModal}
               onSave={handleSaveDocument}
               onDelete={(docItem) => requestDelete('documents', docItem.id, docItem.title)}
+            />
+          </Suspense>
+        )}
+
+        {isImportModalOpen && (
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <ImportFromScreenshotModal
+              isOpen={isImportModalOpen}
+              accounts={accounts}
+              cards={cards}
+              debts={debts}
+              onClose={() => setIsImportModalOpen(false)}
+              onAnalyze={handleAnalyzeFinancialScreenshots}
+              onSaveAccount={handleImportSaveAccount}
+              onSaveCard={handleImportSaveCard}
+              onSaveDebt={handleImportSaveDebt}
+              onNotify={showToast}
             />
           </Suspense>
         )}

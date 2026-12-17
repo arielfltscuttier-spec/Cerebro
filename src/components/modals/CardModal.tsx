@@ -25,6 +25,22 @@ function parseOptionalDay(raw: FormDataEntryValue | null): { value?: number; err
   return { value: num };
 }
 
+function parseOptionalIntRange(
+  raw: FormDataEntryValue | null,
+  min: number,
+  max: number,
+  label: string
+): { value?: number; error?: string } {
+  if (raw === null) return {};
+  const str = String(raw).trim();
+  if (str === '') return {};
+  const num = Number(str);
+  if (!Number.isInteger(num) || num < min || num > max) {
+    return { error: `${label} debe ser un entero entre ${min} y ${max}.` };
+  }
+  return { value: num };
+}
+
 export const CardModal: React.FC<CardModalProps> = ({
   isOpen,
   editingItem,
@@ -52,9 +68,31 @@ export const CardModal: React.FC<CardModalProps> = ({
     const rawDueDate = String(formData.get('dueDate') || '').trim();
     const closingParsed = parseOptionalDay(formData.get('closingDay'));
     const dueDayParsed = parseOptionalDay(formData.get('dueDay'));
-    const limitVal = parseStrictAmount(formData.get('limit'));
+    const limitVal = parseStrictAmount(formData.get('limit'), { allowZero: true });
     const currentBalance = parseStrictAmount(formData.get('currentBalance'), { allowZero: true });
     const currency = normalizeCurrency(String(formData.get('currency') || 'PYG'));
+    const bank = String(formData.get('bank') || '').trim().slice(0, 60);
+    const rawBrand = String(formData.get('brand') || '').trim();
+    const brand: Card['brand'] =
+      rawBrand === 'visa' ||
+      rawBrand === 'mastercard' ||
+      rawBrand === 'amex' ||
+      rawBrand === 'other'
+        ? rawBrand
+        : undefined;
+    const rawLast4 = String(formData.get('last4') || '').trim();
+    const expiryMonthParsed = parseOptionalIntRange(
+      formData.get('expiryMonth'),
+      1,
+      12,
+      'El mes de vencimiento'
+    );
+    const expiryYearParsed = parseOptionalIntRange(
+      formData.get('expiryYear'),
+      2020,
+      2100,
+      'El año de vencimiento'
+    );
 
     if (!name) {
       setFormError('Completa el nombre de la tarjeta.');
@@ -73,11 +111,23 @@ export const CardModal: React.FC<CardModalProps> = ({
       return;
     }
     if (limitVal === null) {
-      setFormError('Ingresa un límite numérico válido mayor a 0.');
+      setFormError('Ingresa un límite numérico válido (0 o mayor).');
       return;
     }
     if (currentBalance === null) {
       setFormError('Ingresa una deuda actual numérica válida (0 o mayor).');
+      return;
+    }
+    if (rawLast4 && !/^[0-9]{4}$/.test(rawLast4)) {
+      setFormError('Los últimos dígitos deben ser exactamente 4 números (ej: 1234).');
+      return;
+    }
+    if (expiryMonthParsed.error) {
+      setFormError(expiryMonthParsed.error);
+      return;
+    }
+    if (expiryYearParsed.error) {
+      setFormError(expiryYearParsed.error);
       return;
     }
 
@@ -99,6 +149,11 @@ export const CardModal: React.FC<CardModalProps> = ({
           limit: limitVal,
           currentBalance,
           currency,
+          bank: bank || undefined,
+          brand,
+          last4: rawLast4 || undefined,
+          expiryMonth: expiryMonthParsed.value,
+          expiryYear: expiryYearParsed.value,
         },
         editingItem
       );
@@ -134,6 +189,90 @@ export const CardModal: React.FC<CardModalProps> = ({
             placeholder="Ej: Itaú Infinite"
             className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
           />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Banco (opcional)
+            </label>
+            <input
+              name="bank"
+              maxLength={60}
+              defaultValue={editingItem?.bank ?? ''}
+              placeholder="Ej: Itaú"
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Marca (opcional)
+            </label>
+            <select
+              name="brand"
+              defaultValue={editingItem?.brand ?? ''}
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold appearance-none"
+            >
+              <option value="" className="bg-slate-900 text-slate-400">
+                Sin especificar
+              </option>
+              <option value="visa" className="bg-slate-900 text-white">
+                Visa
+              </option>
+              <option value="mastercard" className="bg-slate-900 text-white">
+                Mastercard
+              </option>
+              <option value="amex" className="bg-slate-900 text-white">
+                Amex
+              </option>
+              <option value="other" className="bg-slate-900 text-white">
+                Otra
+              </option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Últimos 4 dígitos
+            </label>
+            <input
+              name="last4"
+              inputMode="numeric"
+              maxLength={4}
+              pattern="[0-9]{4}"
+              defaultValue={editingItem?.last4 ?? ''}
+              placeholder="Ej: 1234"
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold tracking-widest"
+            />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Vto. plástico Mes (1-12)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={12}
+              name="expiryMonth"
+              defaultValue={editingItem?.expiryMonth ?? ''}
+              placeholder="Ej: 8"
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">
+              Vto. plástico Año
+            </label>
+            <input
+              type="number"
+              min={2020}
+              max={2100}
+              name="expiryYear"
+              defaultValue={editingItem?.expiryYear ?? ''}
+              placeholder="Ej: 2029"
+              className="w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all font-bold"
+            />
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-4">
           <div>

@@ -16,6 +16,7 @@ import {
   PiggyBank,
   Plus,
   QrCode,
+  ScanLine,
   ShoppingCart,
   TrendingDown,
   TrendingUp,
@@ -75,6 +76,7 @@ interface DashboardTabProps {
   isLoadingSampleData: boolean;
   onLoadSampleData: () => void;
   onOpenAccountModal: (account?: Account | null) => void;
+  onOpenImportModal: () => void;
   onOpenAssetModal: (asset?: Asset | null) => void;
   favoriteDocument?: WalletDocument | null;
   onOpenFavoriteDocument?: (doc: WalletDocument) => void;
@@ -124,6 +126,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   isLoadingSampleData,
   onLoadSampleData,
   onOpenAccountModal,
+  onOpenImportModal,
   onOpenAssetModal,
   favoriteDocument = null,
   onOpenFavoriteDocument,
@@ -692,29 +695,62 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 Saldos <span className="font-light">Actuales</span>
               </p>
             </div>
-            <Button
-              variant="ghost"
-              className="scale-75 py-1 uppercase tracking-widest text-[9px] font-black border border-white/5"
-              icon={Plus}
-              onClick={() => onOpenAccountModal(null)}
-            >
-              Añadir
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5 justify-end">
+              <Button
+                variant="ghost"
+                className="py-1.5 px-2.5 uppercase tracking-widest text-[9px] font-black border border-indigo-500/20 text-indigo-300 hover:bg-indigo-500/10"
+                icon={ScanLine}
+                onClick={onOpenImportModal}
+              >
+                Importar desde captura
+              </Button>
+              <Button
+                variant="ghost"
+                className="py-1.5 px-2.5 uppercase tracking-widest text-[9px] font-black border border-white/5"
+                icon={Plus}
+                onClick={() => onOpenAccountModal(null)}
+              >
+                Añadir
+              </Button>
+            </div>
           </div>
           <div className="space-y-3">
             {accounts.map((acc) => {
               const cur = normalizeCurrency(acc.currency);
               const pygAmount = toPYG(acc.balance, cur, fxRates);
+              const accountKindLabel =
+                acc.accountKind === 'savings'
+                  ? 'Caja de ahorro'
+                  : acc.accountKind === 'checking'
+                    ? 'Cuenta corriente'
+                    : null;
+              const fallbackTypeLabel =
+                acc.type === 'cash'
+                  ? 'Efectivo / Caja'
+                  : acc.type === 'bank'
+                    ? 'Banco'
+                    : acc.type === 'savings'
+                      ? 'Ahorro'
+                      : 'Billetera';
+              const metaParts =
+                acc.bank || accountKindLabel || acc.last4
+                  ? [
+                      acc.bank || null,
+                      accountKindLabel || (!acc.bank ? fallbackTypeLabel : null),
+                      acc.last4 ? `****${acc.last4}` : null,
+                      cur !== 'PYG' ? cur : null,
+                    ].filter(Boolean)
+                  : [fallbackTypeLabel, cur !== 'PYG' ? cur : null].filter(Boolean);
               return (
                 <div
                   key={acc.id}
                   onClick={() => onOpenAccountModal(acc)}
                   className="flex items-center justify-between p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] hover:bg-white/[0.05] hover:border-indigo-500/30 transition-all cursor-pointer group"
                 >
-                  <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-4 min-w-0">
                     <div
                       className={cn(
-                        'p-2.5 rounded-xl transition-all shadow-xl group-hover:scale-110',
+                        'p-2.5 rounded-xl transition-all shadow-xl group-hover:scale-110 shrink-0',
                         acc.type === 'bank'
                           ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
                           : acc.type === 'savings'
@@ -734,19 +770,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                         <CreditCard size={18} />
                       )}
                     </div>
-                    <div>
-                      <p className="font-black text-white group-hover:text-indigo-400 transition-colors uppercase text-[11px] tracking-widest">
+                    <div className="min-w-0">
+                      <p className="font-black text-white group-hover:text-indigo-400 transition-colors uppercase text-[11px] tracking-widest truncate">
                         {acc.name}
                       </p>
-                      <p className="text-[9px] text-slate-500 uppercase font-bold tracking-tighter">
-                        {acc.type === 'cash'
-                          ? 'Efectivo / Caja'
-                          : acc.type === 'bank'
-                            ? 'Banco'
-                            : acc.type === 'savings'
-                              ? 'Ahorro'
-                              : 'Billetera'}
-                        {cur !== 'PYG' ? ` · ${cur}` : ''}
+                      <p className="text-[9px] text-slate-500 uppercase font-bold tracking-tighter truncate">
+                        {metaParts.join(' · ')}
                       </p>
                     </div>
                   </div>

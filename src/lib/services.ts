@@ -520,6 +520,25 @@ export interface AccountPayload {
   balance: number;
   type: Account['type'];
   currency?: CurrencyCode;
+  bank?: string;
+  accountKind?: Account['accountKind'];
+  last4?: string;
+}
+
+function sanitizeOptionalBank(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\b\d{8,}\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+}
+
+function sanitizeOptionalLast4(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (/^[0-9]{4}$/.test(trimmed)) return trimmed;
+  return undefined;
 }
 
 export async function saveAccount(
@@ -527,13 +546,33 @@ export async function saveAccount(
   payload: AccountPayload,
   existingId?: string
 ): Promise<void> {
-  const data: Omit<Account, 'id'> = {
-    name: payload.name.slice(0, 100),
+  const data: Record<string, unknown> = {
+    name: payload.name.replace(/\b\d{8,}\b/g, '').trim().slice(0, 100),
     balance: payload.balance,
     type: payload.type,
     currency: normalizeCurrency(payload.currency),
     ownerId: uid,
   };
+
+  const cleanBank = sanitizeOptionalBank(payload.bank);
+  if (cleanBank) {
+    data.bank = cleanBank;
+  } else if (existingId) {
+    data.bank = deleteField();
+  }
+
+  if (payload.accountKind === 'savings' || payload.accountKind === 'checking') {
+    data.accountKind = payload.accountKind;
+  } else if (existingId) {
+    data.accountKind = deleteField();
+  }
+
+  const cleanLast4 = sanitizeOptionalLast4(payload.last4);
+  if (cleanLast4) {
+    data.last4 = cleanLast4;
+  } else if (existingId) {
+    data.last4 = deleteField();
+  }
 
   if (existingId) {
     await updateDoc(doc(db, 'accounts', existingId), data);
@@ -550,6 +589,11 @@ export interface CardPayload {
   limit: number;
   currentBalance: number;
   currency?: CurrencyCode;
+  bank?: string;
+  brand?: Card['brand'];
+  last4?: string;
+  expiryMonth?: number;
+  expiryYear?: number;
 }
 
 export async function saveCard(
@@ -558,7 +602,7 @@ export async function saveCard(
   existingItem?: Card | null
 ): Promise<void> {
   const data: Record<string, unknown> = {
-    name: payload.name.slice(0, 100),
+    name: payload.name.replace(/\b\d{8,}\b/g, '').trim().slice(0, 100),
     dueDate: payload.dueDate,
     limit: payload.limit,
     currentBalance: payload.currentBalance,
@@ -567,15 +611,62 @@ export async function saveCard(
   };
 
   if (typeof payload.closingDay === 'number') {
-    data.closingDay = payload.closingDay;
+    data.closingDay = Math.round(payload.closingDay);
   } else if (existingItem?.closingDay !== undefined) {
     data.closingDay = deleteField();
   }
 
   if (typeof payload.dueDay === 'number') {
-    data.dueDay = payload.dueDay;
+    data.dueDay = Math.round(payload.dueDay);
   } else if (existingItem?.dueDay !== undefined) {
     data.dueDay = deleteField();
+  }
+
+  const cleanBank = sanitizeOptionalBank(payload.bank);
+  if (cleanBank) {
+    data.bank = cleanBank;
+  } else if (existingItem?.bank !== undefined) {
+    data.bank = deleteField();
+  }
+
+  if (
+    payload.brand === 'visa' ||
+    payload.brand === 'mastercard' ||
+    payload.brand === 'amex' ||
+    payload.brand === 'other'
+  ) {
+    data.brand = payload.brand;
+  } else if (existingItem?.brand !== undefined) {
+    data.brand = deleteField();
+  }
+
+  const cleanLast4 = sanitizeOptionalLast4(payload.last4);
+  if (cleanLast4) {
+    data.last4 = cleanLast4;
+  } else if (existingItem?.last4 !== undefined) {
+    data.last4 = deleteField();
+  }
+
+  if (
+    typeof payload.expiryMonth === 'number' &&
+    Number.isInteger(payload.expiryMonth) &&
+    payload.expiryMonth >= 1 &&
+    payload.expiryMonth <= 12
+  ) {
+    data.expiryMonth = payload.expiryMonth;
+  } else if (existingItem?.expiryMonth !== undefined) {
+    data.expiryMonth = deleteField();
+  }
+
+  if (
+    typeof payload.expiryYear === 'number' &&
+    Number.isInteger(payload.expiryYear) &&
+    payload.expiryYear >= 2020 &&
+    payload.expiryYear <= 2100
+  ) {
+    data.expiryYear = payload.expiryYear;
+  } else if (existingItem?.expiryYear !== undefined) {
+    data.expiryYear = deleteField();
   }
 
   if (existingItem) {

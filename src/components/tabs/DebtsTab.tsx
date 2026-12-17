@@ -8,6 +8,7 @@ import {
   HandCoins,
   Percent,
   Plus,
+  ScanLine,
 } from 'lucide-react';
 import type { Account, Debt, DebtDirection, FxRates } from '../../types';
 import {
@@ -26,6 +27,7 @@ interface DebtsTabProps {
   accounts: Account[];
   fxRates: FxRates;
   onOpenDebtModal: (debt?: Debt | null, defaultDirection?: DebtDirection) => void;
+  onOpenImportModal: () => void;
   onRecordDebtPayment: (debt: Debt, amount: number, accountId: string) => Promise<void>;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
@@ -35,6 +37,7 @@ export const DebtsTab: React.FC<DebtsTabProps> = ({
   accounts,
   fxRates,
   onOpenDebtModal,
+  onOpenImportModal,
   onRecordDebtPayment,
   onNotify,
 }) => {
@@ -400,7 +403,7 @@ export const DebtsTab: React.FC<DebtsTabProps> = ({
         title="Lo que debo"
         subtitle="Préstamos bancarios, cuotas y compromisos personales"
       >
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-6">
           <div className="flex items-center gap-2">
             <div className="p-2 rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
               <HandCoins size={16} />
@@ -409,14 +412,24 @@ export const DebtsTab: React.FC<DebtsTabProps> = ({
               Pasivos y Cuotas
             </p>
           </div>
-          <Button
-            variant="ghost"
-            icon={Plus}
-            onClick={() => onOpenDebtModal(null, 'i_owe')}
-            className="text-[10px] font-black uppercase tracking-widest py-1.5 border border-white/5"
-          >
-            Nueva Deuda
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="ghost"
+              icon={ScanLine}
+              onClick={onOpenImportModal}
+              className="text-[10px] font-black uppercase tracking-widest py-1.5 border border-indigo-500/20 text-indigo-300 hover:bg-indigo-500/10"
+            >
+              Importar desde captura
+            </Button>
+            <Button
+              variant="ghost"
+              icon={Plus}
+              onClick={() => onOpenDebtModal(null, 'i_owe')}
+              className="text-[10px] font-black uppercase tracking-widest py-1.5 border border-white/5"
+            >
+              Nueva Deuda
+            </Button>
+          </div>
         </div>
 
         {iOweDebts.length > 0 ? (

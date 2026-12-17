@@ -20,11 +20,14 @@ service cloud.firestore {
 
     function isValidAccount(data) {
       return data.keys().hasAll(['name', 'balance', 'type', 'ownerId']) 
-          && data.keys().hasOnly(['name', 'balance', 'type', 'currency', 'ownerId'])
+          && data.keys().hasOnly(['name', 'balance', 'type', 'currency', 'bank', 'accountKind', 'last4', 'ownerId'])
           && data.name is string && data.name.size() <= 100
           && data.balance is number
           && data.type in ['bank', 'savings', 'wallet', 'cash']
           && (!('currency' in data) || isValidCurrency(data.currency))
+          && (!('bank' in data) || (data.bank is string && data.bank.size() <= 60))
+          && (!('accountKind' in data) || data.accountKind in ['savings', 'checking'])
+          && (!('last4' in data) || (data.last4 is string && data.last4.matches('^[0-9]{4}$')))
           && data.ownerId == request.auth.uid;
     }
 
@@ -94,7 +97,7 @@ service cloud.firestore {
 
     function isValidCard(data) {
       return data.keys().hasAll(['name', 'dueDate', 'limit', 'currentBalance', 'ownerId'])
-          && data.keys().hasOnly(['name', 'dueDate', 'limit', 'currentBalance', 'currency', 'ownerId', 'closingDay', 'dueDay'])
+          && data.keys().hasOnly(['name', 'dueDate', 'limit', 'currentBalance', 'currency', 'ownerId', 'closingDay', 'dueDay', 'bank', 'brand', 'last4', 'expiryMonth', 'expiryYear'])
           && data.name is string && data.name.size() <= 100
           && data.dueDate is string
           && data.limit is number
@@ -102,7 +105,12 @@ service cloud.firestore {
           && (!('currency' in data) || isValidCurrency(data.currency))
           && data.ownerId == request.auth.uid
           && (!('closingDay' in data) || (data.closingDay is int && data.closingDay >= 1 && data.closingDay <= 31))
-          && (!('dueDay' in data) || (data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31));
+          && (!('dueDay' in data) || (data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31))
+          && (!('bank' in data) || (data.bank is string && data.bank.size() <= 60))
+          && (!('brand' in data) || data.brand in ['visa', 'mastercard', 'amex', 'other'])
+          && (!('last4' in data) || (data.last4 is string && data.last4.matches('^[0-9]{4}$')))
+          && (!('expiryMonth' in data) || (data.expiryMonth is int && data.expiryMonth >= 1 && data.expiryMonth <= 12))
+          && (!('expiryYear' in data) || (data.expiryYear is int && data.expiryYear >= 2020 && data.expiryYear <= 2100));
     }
 
     function isValidRecurringPayment(data) {
@@ -282,7 +290,7 @@ service cloud.firestore {
                     && (
                       isValidAccount(incoming()) 
                       && incoming().ownerId == existing().ownerId
-                      && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'balance', 'type', 'currency'])
+                      && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'balance', 'type', 'currency', 'bank', 'accountKind', 'last4'])
                     );
       allow delete: if isValidId(accId) && isOwner(existing().ownerId);
     }

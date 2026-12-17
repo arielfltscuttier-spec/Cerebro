@@ -28,12 +28,17 @@ export interface UserProfile {
   walletShortcuts?: WalletShortcutsConfig;
 }
 
+export type AccountKind = 'savings' | 'checking';
+
 export interface Account {
   id: string;
   name: string;
   balance: number;
   type: 'bank' | 'savings' | 'wallet' | 'cash';
   currency?: CurrencyCode;
+  bank?: string;
+  accountKind?: AccountKind;
+  last4?: string;
   ownerId: string;
 }
 
@@ -98,6 +103,8 @@ export interface InboundMessage {
   ownerId: string;
 }
 
+export type CardBrand = 'visa' | 'mastercard' | 'amex' | 'other';
+
 export interface Card {
   id: string;
   name: string;
@@ -107,6 +114,11 @@ export interface Card {
   limit: number;
   currentBalance: number;
   currency?: CurrencyCode;
+  bank?: string;
+  brand?: CardBrand;
+  last4?: string;
+  expiryMonth?: number;
+  expiryYear?: number;
   ownerId: string;
 }
 
@@ -323,6 +335,50 @@ export interface ConfirmDialogState {
   confirmLabel?: string;
   variant?: 'danger' | 'primary';
   onConfirm: () => Promise<void> | void;
+}
+
+export interface ImportedFinancialAccount {
+  bank: string | null;
+  name: string | null;
+  accountKind: AccountKind | null;
+  last4: string | null;
+  currency: CurrencyCode;
+  balance: number | null;
+}
+
+export interface ImportedFinancialCard {
+  bank: string | null;
+  name: string | null;
+  brand: CardBrand | null;
+  last4: string | null;
+  currency: CurrencyCode;
+  limit: number | null;
+  currentBalance: number | null;
+  closingDay: number | null;
+  dueDay: number | null;
+  dueDate: string | null;
+  expiryMonth: number | null;
+  expiryYear: number | null;
+}
+
+export interface ImportedFinancialLoan {
+  bank: string | null;
+  name: string | null;
+  currency: CurrencyCode;
+  principal: number | null;
+  balance: number | null;
+  installmentAmount: number | null;
+  installmentsTotal: number | null;
+  installmentsPaid: number | null;
+  dueDay: number | null;
+  interestRate: number | null;
+}
+
+export interface ImportFinancialResponse {
+  accounts: ImportedFinancialAccount[];
+  cards: ImportedFinancialCard[];
+  loans: ImportedFinancialLoan[];
+  warnings: string[];
 }
 
 export type DeletableCollection =
