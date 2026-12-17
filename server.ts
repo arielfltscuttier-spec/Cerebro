@@ -958,6 +958,13 @@ function sanitizeNonNegativeNumber(value: unknown): number | null {
   return Math.round(num * 100) / 100;
 }
 
+function sanitizeFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(num * 100) / 100;
+}
+
 function sanitizeIntRange(value: unknown, min: number, max: number): number | null {
   if (value === null || value === undefined || value === "") return null;
   const num = typeof value === "number" ? value : Number(value);
@@ -1075,7 +1082,8 @@ REGLAS OBLIGATORIAS DE SEGURIDAD Y FORMATO:
       const accountKind = sanitizeAccountKind(obj.accountKind);
       const last4 = sanitizeLast4(obj.last4);
       const currency = sanitizeImportCurrency(obj.currency);
-      const balance = sanitizeNonNegativeNumber(obj.balance);
+      // Account balances can be negative (overdraft on a cuenta corriente).
+      const balance = sanitizeFiniteNumber(obj.balance);
 
       if (!bank && !name && !last4 && balance === null) continue;
       accounts.push({ bank, name, accountKind, last4, currency, balance });

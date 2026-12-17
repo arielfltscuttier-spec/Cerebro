@@ -163,6 +163,14 @@ function parseNonNegativeInput(raw: string, defaultVal: number | null = null): n
   return Math.round(num * 100) / 100;
 }
 
+function parseSignedInput(raw: string, defaultVal: number | null = null): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return defaultVal;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(num * 100) / 100;
+}
+
 function parseOptionalIntInput(
   raw: string,
   min: number,
@@ -520,11 +528,11 @@ export const ImportFromScreenshotModal: React.FC<ImportFromScreenshotModalProps>
 
     const validatedAccounts = accountDrafts.map((draft) => {
       if (!draft.selected) return { ...draft, error: undefined };
-      const balance = parseNonNegativeInput(draft.balance, 0);
+      const balance = parseSignedInput(draft.balance, 0);
       const last4 = draft.last4.trim();
       if (balance === null) {
         hasValidationError = true;
-        return { ...draft, error: 'El saldo debe ser un número mayor o igual a 0.' };
+        return { ...draft, error: 'El saldo debe ser un número válido.' };
       }
       if (last4 && !/^[0-9]{4}$/.test(last4)) {
         hasValidationError = true;
@@ -640,7 +648,7 @@ export const ImportFromScreenshotModal: React.FC<ImportFromScreenshotModalProps>
       if (!draft.selected) continue;
       const match = findMatchingAccount(draft, accounts);
       const isUpdate = Boolean(match && draft.duplicateMode === 'update');
-      const balance = parseNonNegativeInput(draft.balance, 0) ?? 0;
+      const balance = parseSignedInput(draft.balance, 0) ?? 0;
       const cleanBank = draft.bank.trim().slice(0, 60);
       const cleanLast4 = draft.last4.trim();
       const accountKind: AccountKind | undefined =
@@ -1246,7 +1254,6 @@ export const ImportFromScreenshotModal: React.FC<ImportFromScreenshotModalProps>
                                   <input
                                     type="number"
                                     step="any"
-                                    min={0}
                                     value={draft.balance}
                                     onChange={(e) =>
                                       setAccountDrafts((prev) =>
