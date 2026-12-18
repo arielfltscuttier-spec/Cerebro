@@ -416,14 +416,6 @@ export async function saveWalletDocument(
   }
 }
 
-export async function deleteWalletDocument(documentItem: WalletDocument): Promise<void> {
-  await Promise.all([
-    deletePhotoRefIfPresent(documentItem.frontPath),
-    deletePhotoRefIfPresent(documentItem.backPath),
-  ]);
-  await deleteDoc(doc(db, 'documents', documentItem.id));
-}
-
 export async function loadSampleUserData(uid: string): Promise<boolean> {
   const existingAccounts = await getDocs(
     query(collection(db, 'accounts'), where('ownerId', '==', uid), limit(1))
@@ -525,10 +517,15 @@ export interface AccountPayload {
   last4?: string;
 }
 
+function stripLongNumbers(raw: string): string {
+  return raw
+    .replace(/\b\d{4}(?:[\s-]\d{4}){1,4}\b/g, '')
+    .replace(/\d{8,}/g, '');
+}
+
 function sanitizeOptionalBank(raw?: string): string {
   if (!raw) return '';
-  return raw
-    .replace(/\b\d{8,}\b/g, '')
+  return stripLongNumbers(raw)
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 60);
@@ -547,7 +544,7 @@ export async function saveAccount(
   existingId?: string
 ): Promise<void> {
   const data: Record<string, unknown> = {
-    name: payload.name.replace(/\b\d{8,}\b/g, '').trim().slice(0, 100),
+    name: stripLongNumbers(payload.name).trim().slice(0, 100),
     balance: payload.balance,
     type: payload.type,
     currency: normalizeCurrency(payload.currency),
@@ -602,7 +599,7 @@ export async function saveCard(
   existingItem?: Card | null
 ): Promise<void> {
   const data: Record<string, unknown> = {
-    name: payload.name.replace(/\b\d{8,}\b/g, '').trim().slice(0, 100),
+    name: stripLongNumbers(payload.name).trim().slice(0, 100),
     dueDate: payload.dueDate,
     limit: payload.limit,
     currentBalance: payload.currentBalance,
